@@ -68,6 +68,11 @@ TEST_CASE("Cameras: pictures are fetched with the login, shared while fresh, and
     REQUIRE(st.size() == 2);
     CHECK_FALSE(st[1].ok);
     CHECK(st[1].lastPicture == now);  // the last good one is still there
+    const auto last = hub.lastPicture("drive");  // and served while it does not answer
+    REQUIRE(last);
+    CHECK(*last->jpeg == kJpeg);
+    CHECK(last->at == now);
+    CHECK_FALSE(hub.lastPicture("garden"));  // never sent one
     // Same camera after a config reload: its state stays; a new login starts afresh.
     hub.configure({{"drive", "Driveway", "192.168.1.63", "viewer", "pw"}});
     CHECK(hub.status()[0].name == "Driveway");

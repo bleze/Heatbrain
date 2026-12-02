@@ -562,18 +562,29 @@ void WebServer::routes() {
 
     // Outdoor cameras: the latest picture, fetched by heatbrain (the camera's login stays here).
     // ?maxAge=<ms>: how old a picture may be (the card asks for 30 s, the viewer for about one).
+    // A camera that does not answer: its last picture, with X-Camera-Error saying why (502 without one).
     s.Get(R"(/api/cameras/([\w-]+)/picture)", [](const httplib::Request& req, httplib::Response& res) {
         long maxAge = 30000;
         if (req.has_param("maxAge")) maxAge = std::clamp(std::atol(req.get_param_value("maxAge").c_str()), 500L, 600000L);
-        try {
-            const auto p = CameraHub::instance().picture(req.matches[1], std::chrono::milliseconds{maxAge});
+        const auto send = [&](const CameraPicture& p) {
             res.set_header("Cache-Control", "no-store");
             res.set_header("X-Taken", std::to_string(p.at.time_since_epoch().count()));
             res.set_content(*p.jpeg, "image/jpeg");
+        };
+        try {
+            send(CameraHub::instance().picture(req.matches[1], std::chrono::milliseconds{maxAge}));
         } catch (const std::out_of_range& e) {
             sendError(res, 404, e.what());
         } catch (const std::exception& e) {
-            sendError(res, 502, e.what());
+            // Not answering: the last picture it sent (with its time), and why there is no newer one.
+            if (const auto last = CameraHub::instance().lastPicture(req.matches[1])) {
+                std::string why = e.what();
+                std::erase_if(why, [](char c) { return static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E; });
+                send(*last);
+                res.set_header("X-Camera-Error", why);
+            } else {
+                sendError(res, 502, e.what());
+            }
         }
     });
 

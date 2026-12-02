@@ -489,7 +489,7 @@ async function fetchCamPic(id, maxAge) {
   if (old) setTimeout(() => URL.revokeObjectURL(old), 10000);  // an <img> may still be loading it
   p.url = URL.createObjectURL(blob);
   p.at = at;
-  p.error = null;
+  p.error = r.headers.get("X-Camera-Error") || null;  // not answering: this is its last picture
   return p;
 }
 
@@ -588,8 +588,9 @@ function openCamera(id) {
           if (view.alive && asked === view.id) {
             img.src = p.url;
             when.textContent = hms(p.at);
-            msg.textContent = "";
-            ov.classList.remove("stale");
+            msg.textContent = p.error || "";
+            ov.classList.toggle("stale", !!p.error);
+            if (p.error) wait = 3000;
           }
         } catch (e) {
           if (view.alive && asked === view.id) {

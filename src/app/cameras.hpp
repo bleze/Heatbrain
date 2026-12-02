@@ -71,6 +71,8 @@ public:
     // The picture, fetched again when older than maxAge. Throws with a readable reason (also
     // kept for status()); std::out_of_range for an unknown camera.
     CameraPicture picture(const std::string& id, std::chrono::milliseconds maxAge);
+    // The last good picture, however old (shown greyed while the camera does not answer).
+    std::optional<CameraPicture> lastPicture(const std::string& id) const;
     std::vector<CameraStatus> status() const;
 
 private:

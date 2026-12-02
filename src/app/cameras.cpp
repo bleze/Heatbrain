@@ -220,6 +220,14 @@ CameraPicture CameraHub::picture(const std::string& id, milliseconds maxAge) {
     throw std::runtime_error(error);
 }
 
+std::optional<CameraPicture> CameraHub::lastPicture(const std::string& id) const {
+    std::lock_guard lock(mutex_);
+    for (const auto& e : entries_) {
+        if (e->cfg.id == id) return e->last;
+    }
+    return std::nullopt;
+}
+
 std::vector<CameraStatus> CameraHub::status() const {
     std::lock_guard lock(mutex_);
     std::vector<CameraStatus> out;
