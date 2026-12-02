@@ -24,6 +24,10 @@ struct Problem {
     std::string message;
     std::chrono::minutes debounce{0};       // must persist this long before alerting
     std::optional<std::chrono::minutes> repeat;  // reminder interval (default: policy)
+    // Once alerted: it must stay away this long before "resolved" is sent. A device that drops out
+    // again meanwhile (a flaky camera, a sensor at the edge of its radio range) stays one alert.
+    std::chrono::minutes settle{0};
+    bool notify = true;  // false: shown in the web UI only (another alert already tells the user)
 };
 
 struct Alert {
@@ -68,6 +72,8 @@ private:
         Problem problem;
         Instant firstSeen;
         std::optional<Instant> notifiedAt;
+        Instant lastSeen;
+        bool present = true;  // false: gone, waiting out its settle time before "resolved"
     };
     bool quiet(Instant now) const;
 

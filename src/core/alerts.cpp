@@ -23,9 +23,12 @@ std::vector<Alert> AlertManager::update(Instant now, const std::vector<Problem>&
 
     for (const auto& p : active) {
         if (!seen.insert(p.key).second) continue;  // duplicates within a tick
-        auto [it, inserted] = states_.try_emplace(p.key, State{p, now, std::nullopt});
+        auto [it, inserted] = states_.try_emplace(p.key, State{p, now, std::nullopt, now});
         State& st = it->second;
         st.problem = p;  // keep the latest message
+        st.lastSeen = now;
+        st.present = true;  // back within its settle time: the same alert goes on, nothing new is sent
+        if (!p.notify) continue;
         if (quiet(now) && p.severity != Severity::Critical) continue;
 
         std::optional<Alert::Kind> kind;
@@ -48,6 +51,11 @@ std::vector<Alert> AlertManager::update(Instant now, const std::vector<Problem>&
             ++it;
             continue;
         }
+        if (it->second.notifiedAt && now - it->second.lastSeen < it->second.problem.settle) {
+            it->second.present = false;
+            ++it;
+            continue;
+        }
         if (it->second.notifiedAt) {
             const Alert a{Alert::Kind::Resolved, it->first, it->second.problem.severity, it->second.problem.message,
                           it->second.firstSeen};
@@ -61,7 +69,7 @@ std::vector<Alert> AlertManager::update(Instant now, const std::vector<Problem>&
 std::vector<Problem> AlertManager::activeProblems(Instant now) const {
     std::vector<Problem> out;
     for (const auto& [key, st] : states_) {
-        if (now - st.firstSeen >= st.problem.debounce) out.push_back(st.problem);
+        if (st.present && now - st.firstSeen >= st.problem.debounce) out.push_back(st.problem);
     }
     return out;
 }

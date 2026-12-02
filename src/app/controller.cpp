@@ -32,8 +32,8 @@ constexpr auto kHistoryRetention = days{3 * 366};  // ~100 MB a year with four r
 constexpr int kTomorrowPricesExpectedHour = 15;  // published ~13:00; alert if still missing at 15
 
 void add(TickResult& r, std::string key, Severity sev, std::string msg, minutes debounce = minutes{0},
-         std::optional<minutes> repeat = std::nullopt) {
-    r.problems.push_back(Problem{std::move(key), sev, std::move(msg), debounce, repeat});
+         std::optional<minutes> repeat = std::nullopt, minutes settle = minutes{0}) {
+    r.problems.push_back(Problem{std::move(key), sev, std::move(msg), debounce, repeat, settle});
 }
 }  // namespace
 
@@ -232,7 +232,14 @@ void Controller::readSensors(TickResult& result) {
                 const std::string key = src->id() + ":" + r.sensorId;
                 if (!r.reachable) {
                     add(result, "sensor:" + key + ":offline", Severity::Warning,
-                        std::format("Sensor '{}' is offline (no contact with the station)", r.name), minutes{30});
+                        std::format("Sensor '{}' is offline (no contact with the station)", r.name), minutes{30},
+                        std::nullopt, minutes{60});
+                    // A room's sensor: the room's own alert (heating on an estimate, then limp mode) tells
+                    // the user, with what it means for the heating. One notification, not two.
+                    const auto usedBy = [&](const RoomConfig& room) {
+                        return room.sensor == key || room.sensor == src->id() + ":" + r.name;
+                    };
+                    if (std::ranges::any_of(rooms_, usedBy)) result.problems.back().notify = false;
                 }
                 // An offline module reports no temperature at all. Keep the last good one
                 // with its measurement time: the planner's age check (stale after 30 min)
@@ -634,12 +641,15 @@ TickResult Controller::tick(Instant now, bool apply) {
 
         if (rr.decision.reason == Reason::StaleDataLimp) {
             add(result, "room:" + room.id + ":limp", Severity::Warning,
-                std::format("Room '{}' is in limp mode: {}", room.name, rr.decision.detail), minutes{15});
+                std::format("Room '{}' is in limp mode: {}", room.name, rr.decision.detail), minutes{15}, std::nullopt,
+                minutes{60});
         }
+        // The estimate is made to ride out a quiet sensor (the bedroom's Netatmo drops out for an hour
+        // or so): worth a notification only when it goes on for long (~2 h without a reading).
         if (rr.decision.reason == Reason::EstimateHeating || rr.decision.reason == Reason::EstimateOff) {
             add(result, "room:" + room.id + ":estimate", Severity::Warning,
                 std::format("Room '{}': its sensor is quiet, heating on an estimate. {}", room.name, rr.decision.detail),
-                minutes{30});
+                minutes{90}, std::nullopt, minutes{60});
         }
         if (rr.decision.on && rr.decision.inputs.temperature && *rr.decision.inputs.temperature < room.minTemp) {
             add(result, "room:" + room.id + ":not-warming", Severity::Warning,
@@ -1147,7 +1157,8 @@ void Controller::saveReadings() const {
 namespace hb {
 
 // The outdoor cameras: each one's picture once a step (a newer one, fetched for the dashboard, will
-// do). One that keeps failing for half an hour is reported.
+// do). One that keeps failing for an hour is reported, and resolved once it has answered for an hour:
+// a camera that keeps dropping out is one alert, not a "problem"/"resolved" pair per drop.
 void Controller::checkCameras(TickResult& result) {
     auto& hub = CameraHub::instance();
     for (const auto& c : hub.cameras()) {
@@ -1155,7 +1166,7 @@ void Controller::checkCameras(TickResult& result) {
             hub.picture(c.id, minutes{4});
         } catch (const std::exception& e) {
             add(result, "camera:" + c.id + ":unreachable", Severity::Warning, std::format("Camera '{}' {}", c.name, e.what()),
-                minutes{30});
+                minutes{60}, std::nullopt, minutes{60});
         }
     }
 }

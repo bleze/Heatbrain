@@ -253,7 +253,9 @@ TEST_CASE("A module restarting does not put the room in limp mode straight away"
     auto r = f.controller->tick(f.now, true);
     CHECK(r.rooms[0].decision.reason != Reason::StaleDataLimp);  // last reading (7 min old) still used
     CHECK(r.rooms[0].decision.inputs.temperature == 18.0);
-    CHECK(std::ranges::any_of(r.problems, [](const Problem& p) { return p.key.ends_with(":offline"); }));
+    const auto offline = std::ranges::find_if(r.problems, [](const Problem& p) { return p.key.ends_with(":offline"); });
+    REQUIRE(offline != r.problems.end());
+    CHECK_FALSE(offline->notify);  // the room's sensor: the room's alert tells the user
     CHECK_FALSE(std::ranges::any_of(r.problems, [](const Problem& p) { return p.key == "room:bedroom:limp"; }));
 
     f.now += minutes{30};  // still offline: the last reading is now too old
