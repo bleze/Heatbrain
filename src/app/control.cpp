@@ -611,7 +611,7 @@ void controlLoop(ControlEnv& env, hb::StatusBoard& board, std::unique_ptr<hb::Al
                 }
             }
         }
-        alerts.update(now, result.problems, deliver);
+        alerts.update(now, result.problems, deliver, result.held);
         if (announcePending) {
             announcePending = false;
             const auto [title, text] = startMessage(env, result, now);

@@ -52,6 +52,9 @@ struct RoomResult {
 struct TickResult {
     std::vector<RoomResult> rooms;
     std::vector<Problem> problems;  // fed to the AlertManager
+    // Keys of problems left out because they are expected right now (the Wi-Fi off period): an alert
+    // already sent for one is neither resolved nor repeated until they are reported again.
+    std::vector<std::string> held;
 };
 
 nlohmann::json toJson(const DecisionInputs& in);
@@ -158,6 +161,7 @@ private:
     std::map<std::string, std::pair<Instant, std::optional<double>>> overshoot_;
     // Empty when the plug may be switched live; otherwise why not.
     std::string failsafeProblem(Plug& plug, Instant now);
+    void recheckFailsafe(const std::string& plugId);
     void armOffline(const OfflinePeriod& period, Instant now, std::optional<AwayMode> away);
     // A room's fresh temperature and cooling rate, for the night schedule; nullopt without a reading.
     std::optional<OfflineStart> offlineStart(const RoomConfig& room, Instant now);

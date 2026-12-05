@@ -57,7 +57,7 @@ HttpResponse HttplibClient::send(const HttpRequest& req) {
         throw HttpError("Unsupported HTTP method " + req.method);
     }
     if (!res) {
-        throw HttpError(std::format("{} {} failed: {}", req.method, origin, httplib::to_string(res.error())));
+        throw HttpTransportError(std::format("{} {} failed: {}", req.method, origin, httplib::to_string(res.error())));
     }
     HttpResponse out{res->status, res->body, std::nullopt};
     if (res->has_header("Retry-After")) {

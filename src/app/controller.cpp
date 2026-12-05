@@ -24,6 +24,8 @@ using namespace std::chrono;
 
 namespace {
 constexpr auto kFailsafeRecheck = hours{1};
+// A verified plug whose re-check got no answer: asked again this much later, trusted meanwhile.
+constexpr auto kFailsafeRetry = minutes{10};
 // A room's new sensor: hours not learned from while it settles where it now is.
 constexpr auto kNewSensorSettle = hours{3};
 // A quiet sensor: its last reading is extrapolated with the learned rates for this long, then limp mode.
@@ -277,8 +279,10 @@ const SensorReading* Controller::findSensor(const std::string& ref) const {
 
 std::string Controller::failsafeProblem(Plug& plug, Instant now) {
     auto it = failsafeChecks_.find(plug.id);
-    if (it != failsafeChecks_.end() && it->second.first.empty() && now - it->second.second < kFailsafeRecheck) return {};
+    const bool verified = it != failsafeChecks_.end() && it->second.first.empty();
+    if (verified && now - it->second.second < kFailsafeRecheck) return {};
     std::string problem;
+    bool noAnswer = false;  // the plug did not answer: its fail-safe is not known to be gone
     try {
         const auto st = plug.sw->checkFailsafe();
         if (!st.installed()) problem = "its fail-safe is not installed (" + st.problems.front() + ")";
@@ -290,6 +294,7 @@ std::string Controller::failsafeProblem(Plug& plug, Instant now) {
                     problem = "its last fail-safe test failed";
                 } else if (status.firmware.empty()) {
                     // The plug did not answer the status request: unknown, not "changed".
+                    noAnswer = !status.reachable;
                     problem = "its firmware version could not be read" +
                               (status.error.empty() ? std::string() : " (" + status.error + ")");
                 } else if (compareVersions(status.firmware, rec->version) != 0) {
@@ -297,11 +302,33 @@ std::string Controller::failsafeProblem(Plug& plug, Instant now) {
                 }
             }
         }
+    } catch (const HttpTransportError& e) {
+        noAnswer = true;
+        problem = std::string("its fail-safe could not be checked: ") + e.what();
     } catch (const std::exception& e) {
         problem = std::string("its fail-safe could not be checked: ") + e.what();
     }
+    // A plug on a weak signal misses requests now and then (the shed's answers took 14-20 s at -81 dBm),
+    // and a check is half a dozen of them. Its rules do not go away because one was missed: a plug
+    // verified before stays trusted and is asked again a little later. What it answers still counts:
+    // a rule gone, a failed test or new firmware stops the switching at once.
+    if (noAnswer && verified) {
+        log::info("Plug {}: fail-safe re-check got no answer ({}); verified before, asking again in {} min", plug.id,
+                  problem, kFailsafeRetry.count());
+        failsafeChecks_[plug.id] = {"", now - kFailsafeRecheck + kFailsafeRetry};
+        return {};
+    }
     failsafeChecks_[plug.id] = {problem, now};
     return problem;
+}
+
+// Check the fail-safe again at the next chance (a plug back from being unreachable, or from its night
+// schedule), keeping what is known: a verified plug that misses that check is not distrusted for it.
+void Controller::recheckFailsafe(const std::string& plugId) {
+    auto it = failsafeChecks_.find(plugId);
+    if (it == failsafeChecks_.end()) return;
+    if (it->second.first.empty()) it->second.second = Instant{};
+    else failsafeChecks_.erase(it);
 }
 
 json Controller::applyToPlugs(const RoomConfig& room, bool on, Instant now, TickResult& result) {
@@ -348,8 +375,9 @@ json Controller::applyToPlugs(const RoomConfig& room, bool on, Instant now, Tick
                 } catch (const std::exception& e) {
                     pj["error"] = e.what();
                     add(result, "plug:" + id + ":unreachable", Severity::Warning,
-                        std::format("Plug '{}' ({}) is unreachable: {}", id, plug.host, e.what()), minutes{10});
-                    failsafeChecks_.erase(id);  // re-verify once it is back
+                        std::format("Plug '{}' ({}) is unreachable: {}", id, plug.host, e.what()), minutes{10},
+                        std::nullopt, minutes{30});  // a plug on a weak signal: one alert, not one per drop-out
+                    recheckFailsafe(id);  // re-verify once it is back
                 }
             }
         }
@@ -682,7 +710,10 @@ TickResult Controller::tick(Instant now, bool apply) {
     if (inWindow || onSchedule) {
         std::erase_if(result.problems, [&](const Problem& p) {
             // Before the period only plugs following a schedule are exempt; inside it, everything expected.
-            return expectedWhileOffline(p.key) && (onSchedule || now >= offline->start || p.key.starts_with("plug:"));
+            const bool expected =
+                expectedWhileOffline(p.key) && (onSchedule || now >= offline->start || p.key.starts_with("plug:"));
+            if (expected) result.held.push_back(p.key);
+            return expected;
         });
     }
 
@@ -1007,7 +1038,7 @@ void Controller::disarmOffline(Instant now, bool networkBack) {
             try {
                 plug->sw->disarmOffline();
                 log::info("Plug {}: back on the network, {}", it->first, what);
-                failsafeChecks_.erase(it->first);
+                recheckFailsafe(it->first);
                 radioOffPlugs_.erase(it->first);
                 it = armed.erase(it);
                 changed = true;

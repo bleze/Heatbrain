@@ -57,8 +57,11 @@ public:
         tz_ = std::move(tz);
     }
 
-    // Returns the alerts that were delivered.
-    std::vector<Alert> update(Instant now, const std::vector<Problem>& active, const Deliver& deliver);
+    // Returns the alerts that were delivered. held: keys of problems not reported because they are
+    // expected right now (the Wi-Fi is off). One already alerted is kept as it is - no "resolved" in
+    // the night only because nobody can look, no reminder; one not alerted yet is forgotten as before.
+    std::vector<Alert> update(Instant now, const std::vector<Problem>& active, const Deliver& deliver,
+                              const std::vector<std::string>& held = {});
 
     // For the web UI banner: like notifications, a problem shows once it has lasted its debounce,
     // so a single failed request (Netatmo answering 503 for a moment) does not flash up.

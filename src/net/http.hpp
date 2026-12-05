@@ -23,6 +23,13 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// No answer at all (could not connect, timed out, connection dropped): says nothing about the device's
+// settings, unlike a reply that refuses or does not parse.
+class HttpTransportError : public HttpError {
+public:
+    using HttpError::HttpError;
+};
+
 struct HttpRequest {
     std::string method = "GET";  // GET or POST
     std::string url;              // fully encoded

@@ -17,9 +17,17 @@ bool AlertManager::quiet(Instant now) const {
     return policy_.quietHours && policy_.quietHours->contains(minuteOfDay(tz_.toLocal(now)));
 }
 
-std::vector<Alert> AlertManager::update(Instant now, const std::vector<Problem>& active, const Deliver& deliver) {
+std::vector<Alert> AlertManager::update(Instant now, const std::vector<Problem>& active, const Deliver& deliver,
+                                        const std::vector<std::string>& held) {
     std::vector<Alert> sent;
     std::set<std::string> seen;
+
+    for (const auto& key : held) {
+        auto it = states_.find(key);
+        if (it == states_.end() || !it->second.notifiedAt) continue;
+        seen.insert(key);
+        it->second.lastSeen = now;  // its settle time starts once it is reported again (or not)
+    }
 
     for (const auto& p : active) {
         if (!seen.insert(p.key).second) continue;  // duplicates within a tick
@@ -51,7 +59,10 @@ std::vector<Alert> AlertManager::update(Instant now, const std::vector<Problem>&
             ++it;
             continue;
         }
-        if (it->second.notifiedAt && now - it->second.lastSeen < it->second.problem.settle) {
+        // Waiting out its settle time, or the quiet hours: a non-critical "resolved" can wait for the
+        // morning like the problem itself did (and is not sent at all if it is back by then).
+        const bool waitQuiet = quiet(now) && it->second.problem.severity != Severity::Critical;
+        if (it->second.notifiedAt && (now - it->second.lastSeen < it->second.problem.settle || waitQuiet)) {
             it->second.present = false;
             ++it;
             continue;

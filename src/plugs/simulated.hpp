@@ -1,5 +1,6 @@
 #pragma once
 
+#include "net/http.hpp"
 #include "plugs/switch.hpp"
 
 namespace hb {
@@ -14,30 +15,30 @@ public:
         return {true, on_, name_, firmware_, "simulated", 100, "", ""};
     }
     bool set(bool on) override {
-        if (!reachable_) throw std::runtime_error("simulated: unreachable");
+        if (!reachable_) throw HttpTransportError("simulated: unreachable");
         on_ = on;
         return on_;
     }
     bool armOffline(const std::vector<OnSpan>& spans, Instant now, Instant,
                     std::optional<OfflinePeriod> radioOff = {}) override {
-        if (!reachable_) throw std::runtime_error("simulated: unreachable");
+        if (!reachable_) throw HttpTransportError("simulated: unreachable");
         schedule_ = spans;
         on_ = scheduleOnAt(spans, now);
         radioOff_ = radioOff;
         return radioOff.has_value();
     }
     bool armRadioOff(const OfflinePeriod& radioOff, Instant) override {
-        if (!reachable_) throw std::runtime_error("simulated: unreachable");
+        if (!reachable_) throw HttpTransportError("simulated: unreachable");
         radioOff_ = radioOff;
         return true;
     }
     void disarmOffline() override {
-        if (!reachable_) throw std::runtime_error("simulated: unreachable");
+        if (!reachable_) throw HttpTransportError("simulated: unreachable");
         schedule_.reset();
         radioOff_.reset();
     }
     void keepAlive(Instant, std::optional<Instant> until) override {
-        if (!reachable_) throw std::runtime_error("simulated: unreachable");
+        if (!reachable_) throw HttpTransportError("simulated: unreachable");
         ++keepAlives_;
         keptUntil_ = until;
     }
@@ -49,6 +50,7 @@ public:
     const std::optional<std::vector<OnSpan>>& schedule() const { return schedule_; }
     const std::optional<OfflinePeriod>& radioOff() const { return radioOff_; }
     FailsafeStatus checkFailsafe() override {
+        if (!reachable_) throw HttpTransportError("simulated: unreachable");
         FailsafeStatus s;
         if (!provisioned_) s.problems.push_back("Fail-safe not installed (simulated)");
         return s;

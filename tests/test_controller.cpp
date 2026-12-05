@@ -121,6 +121,30 @@ TEST_CASE("A plug that misses the firmware question is 'unknown', not 'firmware 
     CHECK(f.plugOn("bedroom"));
 }
 
+TEST_CASE("A verified plug that misses its fail-safe re-check stays trusted; one that answers 'gone' does not") {
+    Fixture f;
+    f.plug("bedroom").sw->provision(false);
+    f.controller->tick(f.now, true);
+    REQUIRE(f.plugOn("bedroom"));
+    auto& sim = dynamic_cast<SimulatedSwitch&>(*f.plug("bedroom").sw);
+
+    sim.setReachable(false);  // the hourly re-check gets no answer
+    f.now += hours{1} + minutes{5};
+    auto r = f.controller->tick(f.now, true);
+    CHECK(std::ranges::none_of(r.problems, [](const Problem& p) { return p.key == "plug:bedroom:failsafe"; }));
+    CHECK(std::ranges::any_of(r.problems, [](const Problem& p) { return p.key == "plug:bedroom:unreachable"; }));
+
+    sim.setReachable(true);
+    f.now += minutes{5};
+    r = f.controller->tick(f.now, true);
+    CHECK(std::ranges::none_of(r.problems, [](const Problem& p) { return p.key == "plug:bedroom:failsafe"; }));
+
+    f.plug("bedroom").sw->restore(json::object());  // someone clears its rules
+    f.now += hours{1} + minutes{5};
+    r = f.controller->tick(f.now, true);
+    CHECK(std::ranges::any_of(r.problems, [](const Problem& p) { return p.key == "plug:bedroom:failsafe"; }));
+}
+
 TEST_CASE("The price table covers all of today, so 'cheapest hours of the day' sees the past hours too") {
     Fixture f;
     f.controller->tick(f.now, true);  // 12:00 local
@@ -305,6 +329,7 @@ TEST_CASE("Wi-Fi off period: a plug that can't take the schedule is reported") {
     Fixture f;
     f.plug("bedroom").sw->provision(false);
     auto* sim = dynamic_cast<SimulatedSwitch*>(f.plug("bedroom").sw.get());
+    f.controller->tick(f.now - hours{2}, true);  // verified while it answered
     f.controller->setOfflineWindow(DayWindow{12 * 60 + 5, 14 * 60}, minutes{10});
     sim->setReachable(false);  // Wi-Fi went off early
     const auto r = f.controller->tick(f.now, true);

@@ -161,7 +161,7 @@ const HELP = {
   notifications: {
     title: "Notifications",
     body: [
-      "Problems (a plug unreachable, a sensor offline or low on battery, missing prices, a room that does not warm up) are sent after they have lasted a while - one missed reading does not wake you. You get a quiet 'resolved' when a problem is over, reminders every few hours while it lasts, and nothing but critical alerts during quiet hours.",
+      "Problems (a plug unreachable, a sensor offline or low on battery, missing prices, a room that does not warm up) are sent after they have lasted a while - one missed reading does not wake you. You get a quiet 'resolved' when a problem is over, reminders every few hours while it lasts, and nothing but critical alerts during quiet hours (a 'resolved' then waits for the morning too). A device that is expected to be unreachable while the Wi-Fi is off is not reported as resolved in the night either.",
       "Also: a weekly cost summary on Monday morning, a monthly report on the 1st (cost, the average price you paid against the market, the dearest day, and the energy against the month before), a heads-up when tomorrow is unusually expensive or cheap, and one message when a new Tasmota release is out for your plugs (checked daily; you start the upgrade yourself).",
     ],
   },
