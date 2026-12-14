@@ -546,6 +546,36 @@ TEST_CASE("Open window: only when heating could happen - not while the room is a
     CHECK(r.rooms[0].decision.reason == Reason::WindowOpen);
 }
 
+TEST_CASE("Open window: a reported-on-change value held through the Wi-Fi off period is not a fall in 30 min") {
+    // The shed's Shelly: 20.5 reported at 00:25, then nothing (Wi-Fi off 00:30-06:45, then no change
+    // worth reporting) until 19.0 at 07:35. It cooled over the night, not since 07:05.
+    const auto run = [](bool wifiOff) {
+        Fixture f;
+        if (wifiOff) f.controller->setOfflineWindow(DayWindow{30, 6 * 60 + 45}, minutes{10});
+        const Instant midnight = f.tz.toInstant(local_days{2026y / 11 / 24});
+        const auto held = [&](double temp, Instant reported) {
+            f.sensors->readings = {{"03:00:00:00:00:01", "Bedroom", "Home", "indoor", temp, 50.0, std::nullopt, f.now,
+                                    true, 80, std::nullopt, reported}};
+        };
+        f.now = midnight + minutes{25};
+        held(20.5, f.now);
+        f.controller->tick(f.now, true);
+        for (f.now = midnight + hours{7}; f.now <= midnight + hours{7} + minutes{30}; f.now += minutes{5}) {
+            held(20.5, midnight + minutes{25});
+            f.controller->tick(f.now, true);
+        }
+        held(19.0, f.now);
+        const auto r = f.controller->tick(f.now, true);
+        // The chart shows the night as a gap, like the polled sensors', not a flat line of the held value.
+        const auto night = f.history.sensorTemperatures("netatmo:03:00:00:00:00:01", midnight + minutes{30},
+                                                        midnight + hours{7} + minutes{30});
+        CHECK(night.empty() == wifiOff);
+        return std::ranges::any_of(r.problems, [](const Problem& p) { return p.key == "room:bedroom:window"; });
+    };
+    CHECK_FALSE(run(true));
+    CHECK(run(false));  // without the Wi-Fi off period the held value was current: a real fast fall
+}
+
 TEST_CASE("Learning how a room cools starts afresh with a new sensor, after it has settled") {
     Fixture f;
     // Cooling (heating off) every 10 minutes, -20 outside: the old sensor and the new one's first

@@ -95,6 +95,7 @@ std::vector<SensorReading> pushReadings(const std::map<std::string, PushRegistry
         // planner stops trusting it, as for any sensor that goes quiet).
         const bool quietOk = now - e.lastReport < kPushQuietOk;
         r.measuredAt = quietOk ? now : e.lastReport;
+        r.reportedAt = e.lastReport;
         r.reachable = quietOk;
         out.push_back(std::move(r));
     }

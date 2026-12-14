@@ -139,6 +139,9 @@ private:
     bool sensorDaysFilled_ = false;  // the backfill waits until the start-up requests are done
     void readSensors(TickResult& result);
     const SensorReading* findSensor(const std::string& ref) const;
+    // A sensor that only reports changes could not report while the Wi-Fi was off: once an off period
+    // has started since its value came, that value is not a reading of now until it reports again.
+    bool heldThroughWifiOff(const SensorReading& r, Instant now) const;
     nlohmann::json applyToPlugs(const RoomConfig& room, bool on, Instant now, TickResult& result);
     nlohmann::json applyToThermostat(const RoomConfig& room, const Decision& d, TickResult& result);
     std::vector<ThermostatConfig> thermostats_;

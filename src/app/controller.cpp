@@ -266,6 +266,13 @@ void Controller::readSensors(TickResult& result) {
     }
 }
 
+bool Controller::heldThroughWifiOff(const SensorReading& r, Instant now) const {
+    if (!r.reportedAt || !offlineWindow_) return false;
+    OfflinePeriod last = currentOrNextOfflinePeriod(*offlineWindow_, tz_, now);
+    if (now < last.start) last = currentOrNextOfflinePeriod(*offlineWindow_, tz_, now - days{1});
+    return now >= last.start && *r.reportedAt < last.end;
+}
+
 const SensorReading* Controller::findSensor(const std::string& ref) const {
     const auto colon = ref.find(':');
     const std::string source = ref.substr(0, colon);
@@ -513,8 +520,11 @@ TickResult Controller::tick(Instant now, bool apply) {
         if (!room.priceOnly && reading && reading->temperature && reading->measuredAt &&
             *reading->temperature < room.maxTemp) {
             auto& detector = windows_[room.id];
+            // A value held through the Wi-Fi off period counts at the time it came (a shed at 5.8 at 00:30
+            // that next reports 4.5 at 08:25 cooled over the night, not in 30 min).
+            const Instant readAt = heldThroughWifiOff(*reading, now) ? *reading->reportedAt : *reading->measuredAt;
             if (apply) {
-                if (const auto ev = detector.update(*reading->measuredAt, *reading->temperature, openWindow_)) {
+                if (const auto ev = detector.update(readAt, *reading->temperature, openWindow_)) {
                     log::info("{}: {:.1f}° fall in {} min, window open? Heating paused until {:%H:%M}", room.id,
                               ev->drop, ev->over.count(), tz_.toLocal(ev->until));
                 }
@@ -723,6 +733,7 @@ TickResult Controller::tick(Instant now, bool apply) {
         try {
             for (const auto& [key, r] : readings_) {
                 if (!r.temperature || !r.measuredAt) continue;
+                if (heldThroughWifiOff(r, now)) continue;  // nothing came: a gap, as for the polled sensors
                 std::string roomId;
                 for (const auto& room : rooms_) {
                     if (const auto* mapped = room.sensor.empty() ? nullptr : findSensor(room.sensor); mapped == &r) {

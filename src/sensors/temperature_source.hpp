@@ -21,6 +21,9 @@ struct SensorReading {
     bool reachable = true;
     std::optional<int> batteryPercent;
     std::optional<std::pair<double, double>> location;  // latitude, longitude of the station, if known
+    // For a sensor that only reports changes (and whose measuredAt is therefore "now" while its last
+    // value still holds): when that value actually came.
+    std::optional<Instant> reportedAt;
 };
 
 // The source's login was rejected or is missing: a human has to set it up again.
