@@ -576,6 +576,65 @@ TEST_CASE("Open window: a reported-on-change value held through the Wi-Fi off pe
     CHECK(run(false));  // without the Wi-Fi off period the held value was current: a real fast fall
 }
 
+TEST_CASE("Wi-Fi off: a held reported-on-change value is not the network coming back") {
+    Fixture f;
+    f.controller->setOfflineWindow(DayWindow{30, 6 * 60 + 45}, minutes{10});
+    const Instant midnight = f.tz.toInstant(local_days{2026y / 11 / 24});
+    const auto held = [&](Instant reported) {
+        f.sensors->readings = {{"03:00:00:00:00:01", "Bedroom", "Home", "indoor", 18.0, 50.0, std::nullopt, f.now, true,
+                                80, std::nullopt, reported}};
+    };
+    f.now = midnight + minutes{22};
+    held(midnight + minutes{15});
+    f.controller->tick(f.now, true);  // the night schedule is loaded
+    f.now = midnight + minutes{40};
+    held(midnight + minutes{15});
+    CHECK(f.controller->tick(f.now, true).rooms[0].decision.reason == Reason::OfflineSchedule);
+    f.now = midnight + hours{2};
+    held(f.now);  // it reports: the network is back
+    CHECK(f.controller->tick(f.now, true).rooms[0].decision.reason != Reason::OfflineSchedule);
+}
+
+TEST_CASE("After the Wi-Fi off period a reported-on-change value is estimated from, not taken as now") {
+    // The shed's morning: 5.8 came at 00:25, the Wi-Fi was off 00:30-06:45, the sensor stays quiet after.
+    // With how the room cools learned (no heater power), heatbrain estimates it cooled and heats.
+    Fixture f;
+    f.controller->setOfflineWindow(DayWindow{30, 6 * 60 + 45}, minutes{10});
+    const Instant midnight = f.tz.toInstant(local_days{2026y / 11 / 24});
+    // Three settled cooling nights before (0.05/h towards -5).
+    for (int n = 3; n >= 1; --n) {
+        const Instant from = midnight - days{n} + hours{1};
+        for (int i = 0; i <= 5 * 6; ++i) {
+            const double temp = -5 + (20 + 5) * std::exp(-0.05 * i / 6.0);
+            f.history.recordDecision({from + minutes{10 * i}, "bedroom", false, false, "HOLD_OFF", "",
+                                      json{{"temperature", temp}, {"temperatureAgeMinutes", 2}, {"outdoorTemp", -5.0},
+                                           {"minTemp", 16.0}, {"maxTemp", 22.0}, {"sensor", "netatmo:Bedroom"}},
+                                      json::array()});
+        }
+    }
+    const auto held = [&](double temp, Instant reported) {
+        f.sensors->readings = {
+            {"03:00:00:00:00:01", "Bedroom", "Home", "indoor", temp, 50.0, std::nullopt, f.now, true, 80, std::nullopt,
+             reported},
+            {"02:00:00:00:00:02", "Outdoor", "Home", "outdoor", -5.0, 80.0, std::nullopt, f.now, true, 80}};
+    };
+    f.now = midnight + hours{7};
+    held(19.3, midnight + minutes{25});
+    const auto r = f.controller->tick(f.now, true);
+    const auto& d = r.rooms[0].decision;
+    CHECK(d.reason == Reason::EstimateHeating);  // 19.3 then: ~16.4 by now, below the target 19
+    REQUIRE(d.inputs.estimate);
+    CHECK(*d.inputs.estimate < 18.0);
+    const auto est = std::ranges::find_if(r.problems, [](const Problem& p) { return p.key == "room:bedroom:estimate"; });
+    REQUIRE(est != r.problems.end());
+    CHECK_FALSE(est->notify);  // expected after every night until the sensor reports
+
+    // It reports: a reading again.
+    f.now += minutes{5};
+    held(17.0, f.now);
+    CHECK(f.controller->tick(f.now, true).rooms[0].decision.reason != Reason::EstimateHeating);
+}
+
 TEST_CASE("Learning how a room cools starts afresh with a new sensor, after it has settled") {
     Fixture f;
     // Cooling (heating off) every 10 minutes, -20 outside: the old sensor and the new one's first

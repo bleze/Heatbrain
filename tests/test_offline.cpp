@@ -200,11 +200,13 @@ TEST_CASE("Night schedule: a warm room in a keep-above night stays silent until 
                           OfflineDuty{0.25, 0.25}, std::nullopt, snug)
               .empty());
 
-    // Already at the floor: the whole night as before.
+    // Already at the floor: the whole night, its share in the cheapest slots of each 2 hours (02:00 in
+    // 01:30-03:30), so it never waits long below the floor for the cheap hour.
     const OfflineStart cold{at(0, 23, 30), 16.0, 0.05, 5.0, nullptr};
     const auto all = offlineSchedule(room(ProgramMode::Keep), nightPrices(), tz(), at(0, 23, 30), at(1, 6, 30),
                                      OfflineDuty{0.25, 0.25}, std::nullopt, cold);
-    CHECK(scheduleOnAt(all, at(1, 2, 30)));
+    CHECK(scheduleOnAt(all, at(1, 2, 0)));
+    CHECK(std::ranges::any_of(all, [](const OnSpan& s) { return s.from < at(1, 1, 30); }));  // 23:30-01:30 too
 }
 
 TEST_CASE("Night schedule: a warm-up for the morning heats at full power") {
@@ -214,7 +216,43 @@ TEST_CASE("Night schedule: a warm-up for the morning heats at full power") {
     const OfflineStart cold{at(0, 23, 30), 16.0, 0.05, 5.0, nullptr};
     const auto spans = offlineSchedule(r, nightPrices(), tz(), at(0, 23, 30), at(1, 6, 30), OfflineDuty{0.25, 0.25},
                                        std::nullopt, cold);
-    CHECK(scheduleOnAt(spans, at(1, 2, 30)));        // the keep-above share, in the cheap hour
-    CHECK_FALSE(scheduleOnAt(spans, at(1, 3, 30)));
+    CHECK(scheduleOnAt(spans, at(1, 2, 0)));         // the keep-above share, in the cheap hour of its 2 hours
+    CHECK_FALSE(scheduleOnAt(spans, at(1, 3, 15)));
     for (int m = 15; m < 150; m += 15) CHECK(scheduleOnAt(spans, at(1, 4) + minutes{m}));  // 04:15-06:30 solid
+}
+
+TEST_CASE("Night schedule: a cold night gets what holding the target takes, not the share of milder days") {
+    // The shed on 2026-12-14: keep above 5, 5.3 at 00:20 with -5.7 outside, cooling 0.019/h, and in the
+    // week before it heated 1 % of the time at that target: the old schedule was "off all period".
+    RoomConfig shed = room(ProgramMode::Keep);
+    shed.minTemp = 5;
+    shed.maxTemp = 8;
+    shed.program = {{17 * 60, ProgramMode::Off, 5.0}, {21 * 60, ProgramMode::Keep, 5.0}};
+    OfflineDuty mild{0.25, 0.25, {}};
+    mild.byTarget[OfflineDuty::key(true, 5.0)] = 0.01;
+    mild.learned = true;
+    const OfflineStart cold{at(1, 0, 20), 5.3, 0.019, -5.7, nullptr};
+    const Instant from = at(1, 0, 20), to = at(1, 9, 45);
+    const auto spans = offlineSchedule(shed, nightPrices(), tz(), from, to, mild, std::nullopt, cold);
+    REQUIRE_FALSE(spans.empty());
+    minutes total{0};
+    for (const auto& s : spans) total += duration_cast<minutes>(s.to - s.from);
+    CHECK(total >= minutes{90});  // ~a quarter of the ~8 h it would spend below 5
+    // Spread over the night: from the first heat on, never 2 h 15 min without any.
+    Instant last = spans.front().to;
+    for (const auto& s : spans) {
+        CHECK(s.from - last <= minutes{135});
+        last = s.to;
+    }
+    CHECK(to - last <= minutes{135});
+
+    // With the heater power learned: what holding 5.1 against -5.7 takes, with a margin.
+    ThermalModel m;
+    m.loss = 0.019;
+    m.gain = 1.0;
+    m.coolingStretches = m.heatingStretches = 3;
+    const auto modeled = offlineSchedule(shed, nightPrices(), tz(), from, to, mild, std::nullopt, cold, m);
+    minutes heat{0};
+    for (const auto& s : modeled) heat += duration_cast<minutes>(s.to - s.from);
+    CHECK(heat >= minutes{105});  // 0.019 x 10.8 / 1.0 x 1.25 = 26 % of ~8 h
 }

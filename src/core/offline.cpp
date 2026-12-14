@@ -52,6 +52,11 @@ std::optional<double> priceAt(const PriceTable& prices, Instant slot) {
 
 enum class Group { Off, On, Heat, Keep, Warmup };
 
+// A night the room would get below its target in, without the heater power learned: 15 min per hour.
+constexpr double kColdNightShare = 0.25;
+// A "keep above" period the room would fall below gets its share in each 2 hours of it.
+constexpr std::size_t kKeepSpreadSlots = 8;
+
 }  // namespace
 
 std::vector<OnSpan> offlineSchedule(const RoomConfig& room, const PriceTable& prices, const TimeZone& tz,
@@ -132,21 +137,49 @@ std::vector<OnSpan> offlineSchedule(const RoomConfig& room, const PriceTable& pr
             // From when the unheated room would be at the target (with the hysteresis): before that,
             // heating is not needed. Without a starting temperature: the whole run.
             std::size_t first = i;
+            bool fallsBelow = false;
             if (start && slots[i].target) {
                 const double need = *slots[i].target + kHeatBand;
                 while (first < j && unheated[first] && *unheated[first] > need) ++first;
+                fallsBelow = first < j;
             }
-            const double share = std::clamp(duty.forRun(g == Group::Keep, slots[i].target), 0.0, 1.0);
-            const auto count = static_cast<std::size_t>(std::lround(share * static_cast<double>(j - first)));
-            std::vector<std::size_t> idx;
-            for (std::size_t k = first; k < j; ++k) idx.push_back(k);
-            // Cheapest first; unknown prices last; ties keep time order (fewer switch points).
-            std::ranges::stable_sort(idx, [&](std::size_t a, std::size_t b) {
-                const auto pa = priceAt(prices, slots[a].start), pb = priceAt(prices, slots[b].start);
-                if (pa.has_value() != pb.has_value()) return pa.has_value();
-                return pa && pb && *pa < *pb;
-            });
-            for (std::size_t k = 0; k < count && k < idx.size(); ++k) on[idx[k]] = true;
+            double share = std::clamp(duty.forRun(g == Group::Keep, slots[i].target), 0.0, 1.0);
+            // The learned share is how much the room heated on the days behind, often milder (the shed kept
+            // 5 degrees on 1 % of the time, then got 0 minutes on a -5 night and fell to 4.5): when the room
+            // would get below the target, at least what holding it there takes.
+            if (fallsBelow) {
+                double hold = kColdNightShare;
+                if (thermal && thermal->gain > 0.05 && thermal->loss > 0) {
+                    double sum = 0;
+                    for (std::size_t k = first; k < j; ++k) {
+                        const Instant mid = slots[k].start + kSlotLength / 2;
+                        const double out = (start->forecast ? start->forecast->at(mid) : std::nullopt).value_or(start->outdoor.value_or(5.0));
+                        sum += thermal->loss * (*slots[i].target + kHeatBand - out) / thermal->gain;
+                    }
+                    hold = std::clamp(sum / static_cast<double>(j - first) * 1.25, 0.0, 0.9);  // with a margin
+                }
+                share = std::max(share, hold);
+            }
+            // In the cheapest slots - of the whole run, or for a "keep above" period that the room would fall
+            // below, of each 2 hours of it: it guards against the cold, so it does not sit below its target
+            // for hours waiting for the cheapest ones.
+            const std::size_t window = g == Group::Keep && fallsBelow ? kKeepSpreadSlots : j - first;
+            std::size_t placed = 0;
+            for (std::size_t w = first; w < j; w += std::max<std::size_t>(window, 1)) {
+                const std::size_t wEnd = std::min(j, w + window);
+                const auto upTo = static_cast<std::size_t>(std::lround(share * static_cast<double>(wEnd - first)));
+                const std::size_t count = upTo > placed ? upTo - placed : 0;
+                std::vector<std::size_t> idx;
+                for (std::size_t k = w; k < wEnd; ++k) idx.push_back(k);
+                // Cheapest first; unknown prices last; ties keep time order (fewer switch points).
+                std::ranges::stable_sort(idx, [&](std::size_t a, std::size_t b) {
+                    const auto pa = priceAt(prices, slots[a].start), pb = priceAt(prices, slots[b].start);
+                    if (pa.has_value() != pb.has_value()) return pa.has_value();
+                    return pa && pb && *pa < *pb;
+                });
+                for (std::size_t k = 0; k < count && k < idx.size(); ++k) on[idx[k]] = true;
+                placed += std::min(count, idx.size());
+            }
         }
         i = j;
     }

@@ -314,7 +314,14 @@ newer the plugs also switch their own Wi-Fi off: `Wifi 0` one minute after the p
 it on). Settings shows the
 real off times of the last week from gaps in the Netatmo readings, and suggests a period. Without Wi-Fi there are no temperatures either, so heat/keep periods heat the
 share of time the room actually heated in such periods over the last 7 days (25 % until there
-is enough history), in the cheapest quarters; price-only rooms get their cheapest hours.
+is enough history), in the cheapest quarters; price-only rooms get their cheapest hours. From the
+temperature before the period and how fast the room cools, heating starts only once the room would be
+down at the target - and if it would get below it, the share is at least what holding the target takes
+(from the learned heater power and the forecast, else 25 %), since the last week may have been milder.
+A keep-above period the room would fall below gets its share in each 2 hours, not only in the cheapest
+hours of the night. A sensor that reports only changes (Shelly H&T) cannot report during the period:
+its last value counts as a reading of when it came, and until it reports again the room is heated on
+an estimate (cooling from that value; see limp mode).
 Expected plug/sensor outages are not reported during the period and 20 minutes after.
 
 **Plan preview:** each room card shows the next 24 h worked out from the program, the known

@@ -142,6 +142,8 @@ private:
     // A sensor that only reports changes could not report while the Wi-Fi was off: once an off period
     // has started since its value came, that value is not a reading of now until it reports again.
     bool heldThroughWifiOff(const SensorReading& r, Instant now) const;
+    // The Wi-Fi off period running at `now`, or else the last one (needs offlineWindow_).
+    OfflinePeriod lastOfflinePeriod(Instant now) const;
     nlohmann::json applyToPlugs(const RoomConfig& room, bool on, Instant now, TickResult& result);
     nlohmann::json applyToThermostat(const RoomConfig& room, const Decision& d, TickResult& result);
     std::vector<ThermostatConfig> thermostats_;

@@ -266,10 +266,15 @@ void Controller::readSensors(TickResult& result) {
     }
 }
 
-bool Controller::heldThroughWifiOff(const SensorReading& r, Instant now) const {
-    if (!r.reportedAt || !offlineWindow_) return false;
+OfflinePeriod Controller::lastOfflinePeriod(Instant now) const {
     OfflinePeriod last = currentOrNextOfflinePeriod(*offlineWindow_, tz_, now);
     if (now < last.start) last = currentOrNextOfflinePeriod(*offlineWindow_, tz_, now - days{1});
+    return last;
+}
+
+bool Controller::heldThroughWifiOff(const SensorReading& r, Instant now) const {
+    if (!r.reportedAt || !offlineWindow_) return false;
+    const OfflinePeriod last = lastOfflinePeriod(now);
     return now >= last.start && *r.reportedAt < last.end;
 }
 
@@ -503,9 +508,12 @@ TickResult Controller::tick(Instant now, bool apply) {
             if (auto since = onSince_.find(room.id); since != onSince_.end()) in.onSince = since->second;
         }
         const SensorReading* reading = room.sensor.empty() ? nullptr : findSensor(room.sensor);
+        // A value held through the Wi-Fi off period is a reading of when it came, not of now: the room
+        // cooled (or was heated by the night schedule) since. Estimated from it until the sensor reports.
+        const bool held = reading && heldThroughWifiOff(*reading, now);
         if (reading) {
             in.temperature = reading->temperature;
-            in.measuredAt = reading->measuredAt;
+            in.measuredAt = held ? reading->reportedAt : reading->measuredAt;
         } else if (!room.sensor.empty() && !reading && sourcesAnswered_.contains(room.sensor.substr(0, room.sensor.find(':')))) {
             add(result, "room:" + room.id + ":sensor", Severity::Warning,
                 std::format("Room '{}': sensor '{}' not found", room.name, room.sensor));
@@ -548,8 +556,14 @@ TickResult Controller::tick(Instant now, bool apply) {
             const auto age = in.measuredAt ? now - *in.measuredAt : seconds{0};
             std::optional<double> outside = outdoor;
             if (!outside && forecast) outside = forecast->at(now);
-            if (in.thermal && in.temperature && in.measuredAt && age > room.strategy.staleAfter && age <= kEstimateFor &&
-                outside && history_) {
+            // Held through the Wi-Fi off period: estimated for kEstimateFor after the Wi-Fi came back, and
+            // with only the cooling rate learned, cooling alone (no heat counted: errs on the cold side, and
+            // heating changes the temperature, so the sensor soon reports).
+            std::optional<ThermalModel> model = in.thermal;
+            if (!model && held && in.coolingRate) model = ThermalModel{.loss = *in.coolingRate};
+            const bool recent = age <= kEstimateFor || (held && now - lastOfflinePeriod(now).end <= kEstimateFor);
+            if (model && in.temperature && in.measuredAt && age > room.strategy.staleAfter && recent && outside &&
+                history_) {
                 try {
                     std::vector<std::pair<Instant, Instant>> heating;
                     auto ds = history_->decisions(room.id, *in.measuredAt - hours{1}, now, false);
@@ -558,7 +572,7 @@ TickResult Controller::tick(Instant now, bool apply) {
                         const Instant end = i + 1 < ds.size() ? ds[i + 1].at : now;
                         if (ds[i].on && end > *in.measuredAt) heating.emplace_back(std::max(ds[i].at, *in.measuredAt), end);
                     }
-                    in.estimate = estimateTemperature(*in.thermal, *in.temperature, *in.measuredAt, now, heating, *outside);
+                    in.estimate = estimateTemperature(*model, *in.temperature, *in.measuredAt, now, heating, *outside);
                 } catch (const std::exception& e) {
                     log::warn("{}: no estimate for the quiet sensor ({})", room.id, e.what());
                 }
@@ -688,6 +702,9 @@ TickResult Controller::tick(Instant now, bool apply) {
             add(result, "room:" + room.id + ":estimate", Severity::Warning,
                 std::format("Room '{}': its sensor is quiet, heating on an estimate. {}", room.name, rr.decision.detail),
                 minutes{90}, std::nullopt, minutes{60});
+            // A sensor that reports changes only, after the Wi-Fi off period: expected every morning until
+            // it next reports; it goes to limp mode (and alerts) if it stays quiet.
+            if (held) result.problems.back().notify = false;
         }
         if (rr.decision.on && rr.decision.inputs.temperature && *rr.decision.inputs.temperature < room.minTemp) {
             add(result, "room:" + room.id + ":not-warming", Severity::Warning,
@@ -1025,8 +1042,13 @@ void Controller::armOffline(const OfflinePeriod& period, Instant now, std::optio
 }
 
 bool Controller::networkBackSince(Instant t) const {
+    // When a reading came: a value a sensor that reports changes only still holds is "now" by its
+    // measuredAt, but came before (it made the shed look like the network was back at 00:33, so the
+    // night schedule was dropped three minutes into the period).
     return std::ranges::any_of(readings_, [&](const auto& kv) {
-        return kv.second.measuredAt && *kv.second.measuredAt > t + minutes{2};
+        const auto& r = kv.second;
+        const auto came = r.reportedAt ? r.reportedAt : r.measuredAt;
+        return came && *came > t + minutes{2};
     });
 }
 
