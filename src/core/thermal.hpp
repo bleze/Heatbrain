@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -36,7 +37,10 @@ struct ThermalModel {
     // at least kCoastMin without heat, over up to kCoastSpan of it.
     double coastLoss = 0;
     int coasts = 0;
-    bool usable() const { return coolingStretches >= 3 && heatingStretches >= 3 && gain > 0.05; }
+    // Short heating runs (a small room that reaches its target in 15 minutes never heats for 90): the
+    // gain is learned from them when there are no long ones - see fitThermalModel.
+    int heatingBursts = 0;
+    bool usable() const { return coolingStretches >= 3 && (heatingStretches >= 3 || heatingBursts >= 3) && gain > 0.05; }
 };
 
 // The span after a switch-off that `coastLoss` describes, and the least of it a coast must last to count.
@@ -61,6 +65,11 @@ struct WarmupEstimate {
 // minute with the model's rates. For a sensor that went quiet for a while.
 double estimateTemperature(const ThermalModel& m, double last, Instant lastAt, Instant now,
                            const std::vector<std::pair<Instant, Instant>>& heating, double outdoor);
+// The same with the outdoor temperature as it was along the way: (time, °C) from when it was so,
+// sorted; before the first, the first. For estimates over many hours (a day warms, a night cools).
+double estimateTemperature(const ThermalModel& m, double last, Instant lastAt, Instant now,
+                           const std::vector<std::pair<Instant, Instant>>& heating,
+                           const std::vector<std::pair<Instant, double>>& outdoor);
 
 // How long heating at full power takes from `from` to `target` °C with `outdoor` outside,
 // with a margin (x1.25 + 30 min), capped at 48 h.

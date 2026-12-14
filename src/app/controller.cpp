@@ -29,7 +29,11 @@ constexpr auto kFailsafeRetry = minutes{10};
 // A room's new sensor: hours not learned from while it settles where it now is.
 constexpr auto kNewSensorSettle = hours{3};
 // A quiet sensor: its last reading is extrapolated with the learned rates for this long, then limp mode.
+// How long a quiet sensor's room is heated on an estimate before limp mode: with the room's model
+// learned (how fast it cools and warms) as long as the night schedule trusts it and a Shelly's value
+// counts as current; with only the cooling rate (heat cannot be counted) for a short while.
 constexpr auto kEstimateFor = hours{3};
+constexpr auto kEstimateModeledFor = hours{12};
 constexpr auto kHistoryRetention = days{3 * 366};  // ~100 MB a year with four rooms: years fit easily
 constexpr int kTomorrowPricesExpectedHour = 15;  // published ~13:00; alert if still missing at 15
 
@@ -556,23 +560,30 @@ TickResult Controller::tick(Instant now, bool apply) {
             const auto age = in.measuredAt ? now - *in.measuredAt : seconds{0};
             std::optional<double> outside = outdoor;
             if (!outside && forecast) outside = forecast->at(now);
-            // Held through the Wi-Fi off period: estimated for kEstimateFor after the Wi-Fi came back, and
-            // with only the cooling rate learned, cooling alone (no heat counted: errs on the cold side, and
-            // heating changes the temperature, so the sensor soon reports).
+            // Held through the Wi-Fi off period: counted from when the Wi-Fi came back, and with only the
+            // cooling rate learned, cooling alone (no heat counted: errs on the cold side, and heating
+            // changes the temperature, so the sensor soon reports).
             std::optional<ThermalModel> model = in.thermal;
             if (!model && held && in.coolingRate) model = ThermalModel{.loss = *in.coolingRate};
-            const bool recent = age <= kEstimateFor || (held && now - lastOfflinePeriod(now).end <= kEstimateFor);
+            const auto limit = in.thermal ? kEstimateModeledFor : kEstimateFor;
+            const bool recent = age <= limit || (held && now - lastOfflinePeriod(now).end <= limit);
             if (model && in.temperature && in.measuredAt && age > room.strategy.staleAfter && recent && outside &&
                 history_) {
                 try {
                     std::vector<std::pair<Instant, Instant>> heating;
+                    std::vector<std::pair<Instant, double>> outdoorAlong;  // as logged with each decision
                     auto ds = history_->decisions(room.id, *in.measuredAt - hours{1}, now, false);
                     if (!room.thermostat.empty()) useRelayTime(ds);
                     for (std::size_t i = 0; i < ds.size(); ++i) {
                         const Instant end = i + 1 < ds.size() ? ds[i + 1].at : now;
                         if (ds[i].on && end > *in.measuredAt) heating.emplace_back(std::max(ds[i].at, *in.measuredAt), end);
+                        if (ds[i].inputs.is_object() && ds[i].inputs.contains("outdoorTemp") &&
+                            ds[i].inputs["outdoorTemp"].is_number()) {
+                            outdoorAlong.emplace_back(ds[i].at, ds[i].inputs["outdoorTemp"].get<double>());
+                        }
                     }
-                    in.estimate = estimateTemperature(*model, *in.temperature, *in.measuredAt, now, heating, *outside);
+                    outdoorAlong.emplace_back(now, *outside);
+                    in.estimate = estimateTemperature(*model, *in.temperature, *in.measuredAt, now, heating, outdoorAlong);
                 } catch (const std::exception& e) {
                     log::warn("{}: no estimate for the quiet sensor ({})", room.id, e.what());
                 }

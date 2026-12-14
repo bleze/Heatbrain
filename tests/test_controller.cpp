@@ -635,6 +635,44 @@ TEST_CASE("After the Wi-Fi off period a reported-on-change value is estimated fr
     CHECK(f.controller->tick(f.now, true).rooms[0].decision.reason != Reason::EstimateHeating);
 }
 
+TEST_CASE("A quiet sensor in a room with its model learned: an estimate for up to 12 h, then limp mode") {
+    Fixture f;
+    // Three cooling stretches (0.05/h towards -5) and three heating ones (+1.5/h) in the days before.
+    for (int n = 3; n >= 1; --n) {
+        const Instant cool = f.now - days{n} - hours{12};
+        double t = 20;
+        for (int i = 0; i <= 5 * 6; ++i, t = -5 + (t + 5) * std::exp(-0.05 / 6)) {
+            f.history.recordDecision({cool + minutes{10 * i}, "bedroom", false, false, "HOLD_OFF", "",
+                                      json{{"temperature", t}, {"temperatureAgeMinutes", 2}, {"outdoorTemp", -5.0},
+                                           {"minTemp", 16.0}, {"maxTemp", 22.0}, {"sensor", "netatmo:Bedroom"}},
+                                      json::array()});
+        }
+        const Instant heat = f.now - days{n} - hours{4};
+        t = 16;
+        for (int i = 0; i <= 3 * 6; ++i, t += (1.5 - 0.05 * (t + 5)) / 6) {
+            f.history.recordDecision({heat + minutes{10 * i}, "bedroom", true, false, "HEAT_TO", "",
+                                      json{{"temperature", t}, {"temperatureAgeMinutes", 2}, {"outdoorTemp", -5.0},
+                                           {"minTemp", 16.0}, {"maxTemp", 22.0}, {"sensor", "netatmo:Bedroom"}},
+                                      json::array()});
+        }
+    }
+    const Instant last = f.now;
+    const auto quiet = [&] {
+        f.sensors->readings = {
+            {"03:00:00:00:00:01", "Bedroom", "Home", "indoor", 18.0, 50.0, std::nullopt, last, true, 80},
+            {"02:00:00:00:00:02", "Outdoor", "Home", "outdoor", -5.0, 80.0, std::nullopt, f.now, true, 80}};
+    };
+    quiet();
+    f.controller->tick(f.now, true);
+    f.now = last + hours{5};
+    quiet();
+    const auto r = f.controller->tick(f.now, true);
+    CHECK((r.rooms[0].decision.reason == Reason::EstimateHeating || r.rooms[0].decision.reason == Reason::EstimateOff));
+    f.now = last + hours{13};
+    quiet();
+    CHECK(f.controller->tick(f.now, true).rooms[0].decision.reason == Reason::StaleDataLimp);
+}
+
 TEST_CASE("Learning how a room cools starts afresh with a new sensor, after it has settled") {
     Fixture f;
     // Cooling (heating off) every 10 minutes, -20 outside: the old sensor and the new one's first

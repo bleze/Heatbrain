@@ -256,3 +256,40 @@ TEST_CASE("Night schedule: a cold night gets what holding the target takes, not 
     for (const auto& s : modeled) heat += duration_cast<minutes>(s.to - s.from);
     CHECK(heat >= minutes{105});  // 0.019 x 10.8 / 1.0 x 1.25 = 26 % of ~8 h
 }
+
+TEST_CASE("Night schedule on the model: the cheapest heat that keeps the room above its target all night") {
+    // The shed with its heater learned: 2.2 deg/h, cooling 0.019/h, -5.7 outside, keep above 5 from 5.3
+    // at 00:20. Cheapest 02:00-03:00 (1.0), else 2.0 until 06:00, then 2.5.
+    RoomConfig shed = room(ProgramMode::Keep);
+    shed.minTemp = 5;
+    shed.maxTemp = 8;
+    shed.program = {{17 * 60, ProgramMode::Off, 5.0}, {21 * 60, ProgramMode::Keep, 5.0}};
+    ThermalModel m;
+    m.loss = 0.019;
+    m.gain = 2.2;
+    m.coolingStretches = 5;
+    m.heatingBursts = 5;
+    const OfflineStart cold{at(1, 0, 20), 5.3, 0.019, -5.7, nullptr};
+    const Instant from = at(1, 0, 20), to = at(1, 9, 45);
+    OfflineDuty mild{0.25, 0.25, {}};
+    mild.byTarget[OfflineDuty::key(true, 5.0)] = 0.01;
+    const auto spans = offlineSchedule(shed, nightPrices(), tz(), from, to, mild, std::nullopt, cold, m);
+    REQUIRE_FALSE(spans.empty());
+
+    // Replay the night on the model: never below 5.
+    double t = 5.3, lowest = t;
+    minutes heat{0};
+    for (Instant at = floor<minutes>(from); at < to; at += minutes{1}) {
+        const bool on = scheduleOnAt(spans, at);
+        if (on) heat += minutes{1};
+        t += ((on ? m.gain : 0.0) - m.loss * (t + 5.7)) / 60.0;
+        lowest = std::min(lowest, t);
+    }
+    CHECK(lowest >= 5.0);
+    // No more than needed: holding ~5.3 against -5.7 takes loss x 11 / gain = ~10 % of the 9.4 h.
+    CHECK(heat <= minutes{90});
+    // The cheap hour stores what the rest of the night needs (here 00:20-00:30, as it starts at the
+    // floor, then 02:15-03:00), rather than heating whenever the room gets near 5.
+    CHECK(scheduleOnAt(spans, at(1, 2, 30)));
+    CHECK_FALSE(std::ranges::any_of(spans, [](const OnSpan& s) { return s.to > at(1, 3, 0); }));
+}

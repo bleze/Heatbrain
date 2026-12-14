@@ -56,6 +56,77 @@ enum class Group { Off, On, Heat, Keep, Warmup };
 constexpr double kColdNightShare = 0.25;
 // A "keep above" period the room would fall below gets its share in each 2 hours of it.
 constexpr std::size_t kKeepSpreadSlots = 8;
+// Planned on the model: this much above what a slot asks, for what the model gets wrong.
+constexpr double kModelMargin = 0.3;
+
+struct Slot {
+    Instant start;
+    Group group;
+    std::optional<double> target;
+};
+
+double outdoorAt(const OfflineStart& start, Instant t) {
+    return (start.forecast ? start.forecast->at(t) : std::nullopt).value_or(start.outdoor.value_or(5.0));
+}
+
+// Heat/keep runs (and frost protection in off periods) on the room's model: the temperature slot by
+// slot - cooling towards the forecast outdoor temperature, warming at the learned rate when on - and
+// wherever it would get below what the slot asks (its target, or the frost temperature in an off
+// period, plus kModelMargin), the slot that buys that degree cheapest goes on: its price over the share
+// of its heat still left by then. Until nothing is below, or nothing more can help. Heats no more than
+// the night needs, in its cheapest hours.
+void planOnModel(const RoomConfig& room, const PriceTable& prices, const std::vector<Slot>& slots,
+                 const OfflineStart& start, const ThermalModel& m, std::vector<bool>& on) {
+    const std::size_t n = slots.size();
+    if (n == 0) return;
+    const double h = duration<double, std::ratio<3600>>(kSlotLength).count();
+    const double keep = std::exp(-m.loss * h);         // what is left of the excess after a slot
+    const double warm = m.gain / m.loss * (1 - keep);  // what a slot at full heat adds
+    std::vector<double> out(n), floorAt(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        out[k] = outdoorAt(start, slots[k].start + kSlotLength / 2);
+        const bool runs = slots[k].group == Group::Heat || slots[k].group == Group::Keep;
+        floorAt[k] = runs && slots[k].target ? *slots[k].target + kModelMargin
+                     : slots[k].group == Group::Off ? room.frostTemp + kModelMargin
+                                                     : -1e9;  // warm-up: as decided above
+    }
+    std::optional<double> dearest;
+    for (std::size_t k = 0; k < n; ++k) {
+        if (const auto p = priceAt(prices, slots[k].start); p && (!dearest || *p > *dearest)) dearest = *p;
+    }
+    // Unknown prices: dearer than any known one.
+    const auto price = [&](std::size_t k) { return priceAt(prices, slots[k].start).value_or(dearest.value_or(1.0) * 2); };
+    std::vector<double> end(n);
+    const auto simulate = [&] {
+        double t = start.temperature;
+        for (std::size_t k = 0; k < n; ++k) {
+            t = out[k] + (t - out[k]) * keep + (on[k] ? warm : 0.0);
+            end[k] = t;
+        }
+    };
+    std::vector<bool> hopeless(n, false);
+    for (std::size_t round = 0; round < 4 * n; ++round) {
+        simulate();
+        std::size_t v = n;
+        for (std::size_t k = 0; k < n; ++k) {
+            if (!hopeless[k] && end[k] < floorAt[k] - 1e-9) { v = k; break; }
+        }
+        if (v == n) break;
+        std::optional<std::size_t> best;
+        double bestCost = 0;
+        for (std::size_t k = 0; k <= v; ++k) {
+            const Group g = slots[k].group;
+            if (on[k] || (g != Group::Heat && g != Group::Keep && g != Group::Off)) continue;
+            // An off period heats only against frost, not to store heat for the run after it.
+            if (g == Group::Off && slots[v].group != Group::Off) continue;
+            if (end[k] + warm > room.maxTemp) continue;
+            const double cost = price(k) / std::pow(keep, static_cast<double>(v - k));
+            if (!best || cost < bestCost - 1e-12) { best = k; bestCost = cost; }
+        }
+        if (!best) { hopeless[v] = true; continue; }
+        on[*best] = true;
+    }
+}
 
 }  // namespace
 
@@ -64,11 +135,6 @@ std::vector<OnSpan> offlineSchedule(const RoomConfig& room, const PriceTable& pr
                                     std::optional<AwayMode> away, std::optional<OfflineStart> start,
                                     std::optional<ThermalModel> thermal) {
     // Classify every 15-minute slot.
-    struct Slot {
-        Instant start;
-        Group group;
-        std::optional<double> target;
-    };
     std::vector<Slot> slots;
     for (Instant t = floorToSlot(from); t < to; t += kSlotLength) {
         PlannerInput in;
@@ -116,6 +182,9 @@ std::vector<OnSpan> offlineSchedule(const RoomConfig& room, const PriceTable& pr
         }
     }
 
+    // With the room's rates learned (and where it starts): heat/keep runs are planned on the model, below.
+    const bool modeled = start && thermal && thermal->usable() && thermal->loss > 0;
+
     // Heat/keep runs: the room's duty share, in the run's cheapest slots.
     std::vector<bool> on(slots.size(), false);
     for (std::size_t i = 0; i < slots.size();) {
@@ -133,7 +202,7 @@ std::vector<OnSpan> offlineSchedule(const RoomConfig& room, const PriceTable& pr
                 while (first < j && unheated[first] && slots[first].target && *unheated[first] > *slots[first].target) ++first;
             }
             for (std::size_t k = first; k < j; ++k) on[k] = true;
-        } else if (g == Group::Heat || g == Group::Keep) {
+        } else if ((g == Group::Heat || g == Group::Keep) && !modeled) {
             // From when the unheated room would be at the target (with the hysteresis): before that,
             // heating is not needed. Without a starting temperature: the whole run.
             std::size_t first = i;
@@ -183,6 +252,7 @@ std::vector<OnSpan> offlineSchedule(const RoomConfig& room, const PriceTable& pr
         }
         i = j;
     }
+    if (modeled) planOnModel(room, prices, slots, *start, *thermal, on);
 
     std::vector<OnSpan> spans;
     for (std::size_t k = 0; k < slots.size(); ++k) {

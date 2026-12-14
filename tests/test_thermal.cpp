@@ -140,3 +140,39 @@ TEST_CASE("Thermal model: how fast a room cools right after the heat goes off is
     CHECK(m.coastLoss == Approx(0.065).margin(0.01));
     CHECK(m.loss < m.coastLoss);
 }
+
+TEST_CASE("Thermal model: a small room that only ever heats in short bursts still learns its heater") {
+    // The shed: 2.2 deg/h at full heat, loses 1.9 % of the gap per hour, -5 outside. Kept between 5.0
+    // and 5.5, it heats ~15 minutes at a time - never the 90 minutes a heating stretch needs.
+    std::vector<ThermalSample> samples;
+    double t = 6;
+    bool heating = false;
+    const Instant start = sys_days{2026y / 12 / 1};
+    for (int i = 0; i < 4 * 24 * 12; ++i) {
+        const double shown = std::round(t * 10) / 10;
+        if (shown < 5.0) heating = true;
+        if (shown >= 5.5) heating = false;
+        samples.push_back({start + minutes{5 * i}, shown, -5.0, heating});
+        for (int s = 0; s < 5; ++s) t += (2.2 * heating - 0.019 * (t + 5)) / 60.0;
+    }
+    const auto m = fitThermalModel(samples);
+    CHECK(m.heatingStretches < 3);
+    CHECK(m.heatingBursts >= 3);
+    REQUIRE(m.usable());
+    CHECK(m.loss == Approx(0.019).margin(0.006));
+    CHECK(m.gain == Approx(2.2).margin(0.5));
+}
+
+TEST_CASE("Estimates over many hours follow the outdoor temperature along the way") {
+    ThermalModel m;
+    m.loss = 0.05;
+    m.gain = 1.5;
+    const Instant t0 = sys_days{2026y / 12 / 1};
+    // 6 h unheated from 20: at a steady 0 outside, or 0 for 3 h and then -10.
+    const double steady = estimateTemperature(m, 20, t0, t0 + hours{6}, {}, 0.0);
+    const double colder = estimateTemperature(m, 20, t0, t0 + hours{6}, {}, {{t0, 0.0}, {t0 + hours{3}, -10.0}});
+    CHECK(steady == Approx(20 * std::exp(-0.3)).margin(0.02));
+    CHECK(colder < steady - 1.0);
+    // A time before the first outdoor value uses the first.
+    CHECK(estimateTemperature(m, 20, t0, t0 + hours{6}, {}, {{t0 + hours{1}, 0.0}}) == Approx(steady).margin(1e-9));
+}

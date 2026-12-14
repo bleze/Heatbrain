@@ -312,14 +312,19 @@ Optional `"weekend": {"from", "to"}` for the nights ending Saturday/Sunday. On T
 newer the plugs also switch their own Wi-Fi off: `Wifi 0` one minute after the period starts and
 `Wifi 1` two minutes before it ends, as part of the night schedule (`"plugWifi": false` to keep
 it on). Settings shows the
-real off times of the last week from gaps in the Netatmo readings, and suggests a period. Without Wi-Fi there are no temperatures either, so heat/keep periods heat the
-share of time the room actually heated in such periods over the last 7 days (25 % until there
-is enough history), in the cheapest quarters; price-only rooms get their cheapest hours. From the
-temperature before the period and how fast the room cools, heating starts only once the room would be
-down at the target - and if it would get below it, the share is at least what holding the target takes
-(from the learned heater power and the forecast, else 25 %), since the last week may have been milder.
-A keep-above period the room would fall below gets its share in each 2 hours, not only in the cheapest
-hours of the night. A sensor that reports only changes (Shelly H&T) cannot report during the period:
+real off times of the last week from gaps in the Netatmo readings, and suggests a period. Without Wi-Fi there are no temperatures either, so the night is planned ahead. A room whose
+rates are learned (how fast it cools, and how fast its heater warms it - from heating runs of 90 min
+or more, or for a small room that only heats in short bursts, from the rise of each burst) is planned
+on its model: from the temperature before the period, slot by slot towards the forecast outdoor
+temperature, and wherever it would get below what the program asks (or the frost temperature in an
+off period) plus 0.3°, the 15 minutes that buy that degree cheapest are added - their price over the
+share of their heat still left by then - until the whole night stays above. So it heats no more than
+the night needs, in its cheapest hours. Without a model, heat/keep periods heat the share of time the
+room actually heated in such periods over the last 7 days (25 % until there is enough history), in
+the cheapest quarters, from when the room (cooling at its learned rate) would be down at the target;
+if it would get below it, at least 25 % - the last week may have been milder - and for a keep-above
+period in each 2 hours, not only in the cheapest hours of the night. Price-only rooms get their
+cheapest hours. A sensor that reports only changes (Shelly H&T) cannot report during the period:
 its last value counts as a reading of when it came, and until it reports again the room is heated on
 an estimate (cooling from that value; see limp mode).
 Expected plug/sensor outages are not reported during the period and 20 minutes after.

@@ -15,6 +15,8 @@ constexpr auto kMaxGap = minutes{20};
 // look like the room warming by itself. The first hour after a gap is left out.
 constexpr auto kSettle = minutes{60};
 constexpr auto kWindow = minutes{90};
+constexpr auto kBurstMin = minutes{10};    // a heating run shorter than this says little
+constexpr auto kBurstAfter = minutes{30};  // the warmest reading after switch-off counts up to this
 constexpr double kMinIndoorOutdoorGap = 3.0;  // below this, cooling says little about the loss
 constexpr auto kCap = hours{48};
 
@@ -83,6 +85,42 @@ ThermalModel fitThermalModel(const std::vector<ThermalSample>& all) {
     m.heatingStretches = static_cast<int>(gains.size());
     m.gain = gains.empty() ? 0.0 : median(gains);
 
+    // No long heating runs: the gain from short ones. From switch-on to the warmest reading up to
+    // kBurstAfter after switch-off (the sensor and the air lag the heater), corrected for what the room
+    // lost meanwhile: rise = gain x heating time - loss x (indoor - outdoor) x the whole span.
+    if (m.heatingStretches < 3 && m.coolingStretches >= 3) {
+        std::vector<double> bursts;
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            // A switch-on, seen: the sample before it is recent and not heating.
+            if (i == 0 || !samples[i].heating || samples[i - 1].heating || samples[i].at - samples[i - 1].at > kMaxGap) continue;
+            std::size_t off = i;  // the first sample not heating
+            while (off < samples.size() && samples[off].heating &&
+                   (off == i || samples[off].at - samples[off - 1].at <= kMaxGap)) {
+                ++off;
+            }
+            if (off >= samples.size() || !samples[off - 1].heating || samples[off].at - samples[off - 1].at > kMaxGap) continue;
+            const auto heated = samples[off].at - samples[i].at;
+            if (heated < kBurstMin || heated >= kWindow) continue;
+            std::size_t peak = i;
+            double outdoor = 0;
+            int n = 0;
+            for (std::size_t k = i; k < samples.size(); ++k) {
+                if (k > i && samples[k].at - samples[k - 1].at > kMaxGap) break;
+                if (k >= off && (samples[k].heating || samples[k].at - samples[off].at > kBurstAfter)) break;
+                if (samples[k].temperature > samples[peak].temperature) peak = k;
+                if (samples[k].outdoor) { outdoor += *samples[k].outdoor; ++n; }
+            }
+            const double rise = samples[peak].temperature - samples[i].temperature;
+            if (n == 0 || rise < 0.2) continue;  // readings in 0.1 steps: too little to tell
+            const double span = duration<double, std::ratio<3600>>(samples[peak].at - samples[i].at).count();
+            const double h = duration<double, std::ratio<3600>>(heated).count();
+            const double mean = samples[i].temperature + rise / 2;
+            bursts.push_back((rise + m.loss * (mean - outdoor / n) * span) / h);
+        }
+        m.heatingBursts = static_cast<int>(bursts.size());
+        if (m.heatingBursts >= 3) m.gain = median(bursts);
+    }
+
     // Coasts: from each switch-off, up to kCoastSpan without heat (at least kCoastMin, no gaps).
     std::vector<double> coasts;
     for (std::size_t i = 1; i < samples.size(); ++i) {
@@ -120,10 +158,19 @@ double coastFactor(double hours, double loss, std::optional<double> early, doubl
 
 double estimateTemperature(const ThermalModel& m, double last, Instant lastAt, Instant now,
                            const std::vector<std::pair<Instant, Instant>>& heating, double outdoor) {
+    return estimateTemperature(m, last, lastAt, now, heating, std::vector<std::pair<Instant, double>>{{lastAt, outdoor}});
+}
+
+double estimateTemperature(const ThermalModel& m, double last, Instant lastAt, Instant now,
+                           const std::vector<std::pair<Instant, Instant>>& heating,
+                           const std::vector<std::pair<Instant, double>>& outdoor) {
     double t = last;
+    std::size_t o = 0;
     for (Instant at = lastAt; at < now; at += std::chrono::minutes{1}) {
+        while (o + 1 < outdoor.size() && outdoor[o + 1].first <= at) ++o;
+        const double out = outdoor.empty() ? t : outdoor[o].second;
         const bool on = std::any_of(heating.begin(), heating.end(), [&](const auto& s) { return at >= s.first && at < s.second; });
-        t += ((on ? m.gain : 0.0) - m.loss * (t - outdoor)) / 60.0;
+        t += ((on ? m.gain : 0.0) - m.loss * (t - out)) / 60.0;
     }
     return t;
 }
