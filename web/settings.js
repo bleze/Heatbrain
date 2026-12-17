@@ -2350,7 +2350,7 @@
           toast("Backed up settings and history");
           show(r);
         } catch (e) { toast(e.message, true); b.disabled = false; b.lastChild.textContent = "Back up now"; }
-      });
+      }, "tone-btn-green");
       if (!d.files.length) return;
       const pick = (list, none) => {
         const s = el("select", {}, row);
@@ -2369,7 +2369,7 @@
           toast("Restored - heatbrain is reloading");
           setTimeout(() => location.reload(), 2500);
         } catch (e) { toast(`Not restored: ${e.message}`, true); }
-      }, "", null, "Restoring…");
+      }, "tone-btn-amber", null, "Restoring…");
     };
     const row = el("div", { class: "row" }, box);
     fetch("/api/backups").then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))

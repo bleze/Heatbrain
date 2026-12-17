@@ -456,7 +456,7 @@ heatbrain backs itself up, and notifies if that fails:
 
 They go to `/backup` when the compose file maps it (`HEATBRAIN_BACKUP_DIR` outside Docker), else to
 `backups/` in the data folder. Map a folder on **another disk** than the data, e.g.
-`/volume3/docker/heatbrain-backup:/backup` (create it first). That covers a dead disk and a deleted
+`/volume3/heatbrain-backup:/backup` (create it first: Control Panel → Shared Folder). That covers a dead disk and a deleted
 folder or container, not a stolen or burnt NAS: have Hyper Backup copy the folder elsewhere for that.
 The files contain passwords.
 

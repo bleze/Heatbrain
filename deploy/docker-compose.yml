@@ -18,9 +18,10 @@ services:
     volumes:
       - /volume1/docker/heatbrain:/data
       # Automatic backups (settings every night, history every week). Put them on another disk than
-      # the data, and create the folder first. Without this line they go to the data folder itself.
+      # the data, and create it first (Control Panel -> Shared Folder -> Create). Without this line
+      # they go to the data folder itself.
       # They contain passwords: no shared folder that others can read.
-      - /volume3/docker/heatbrain-backup:/backup
+      - /volume3/heatbrain-backup:/backup
     environment:
       - TZ=Europe/Copenhagen
     stop_grace_period: 60s  # heatbrain finishes its control step and exits cleanly (slow plugs take a while)
