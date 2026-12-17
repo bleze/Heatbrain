@@ -27,6 +27,7 @@
 #include "plugs/tasmota.hpp"
 #include "storage/history.hpp"
 #include "app/transfer.hpp"
+#include "app/backup.hpp"
 #include "app/meter_sync.hpp"
 #include "app/thermostats.hpp"
 #include "core/offline.hpp"
@@ -441,6 +442,106 @@ void WebServer::routes() {
         } catch (const std::exception& e) {
             log::warn("Web: import failed: {}", e.what());
             sendError(res, 500, std::string("Import failed: ") + e.what());
+        }
+    });
+
+    // A history database is uploaded as it is and written straight to disk: after a year or two it is
+    // hundreds of MB.
+    s.Post("/api/import/history", [this](const httplib::Request&, httplib::Response& res, const httplib::ContentReader& body) {
+        static std::mutex one;
+        std::unique_lock lock(one, std::try_to_lock);
+        if (!lock) return sendError(res, 409, "A history import is already running.");
+        const fs::path incoming = ctx_.dataDir / "history-upload.tmp.db";
+        try {
+            bool ok = false;
+            {
+                std::ofstream out(incoming, std::ios::binary | std::ios::trunc);
+                ok = body([&](const char* data, std::size_t n) {
+                    out.write(data, static_cast<std::streamsize>(n));
+                    return static_cast<bool>(out);
+                });
+                out.close();
+                ok = ok && out;
+            }
+            if (!ok) {
+                std::error_code ec;
+                fs::remove(incoming, ec);
+                return sendError(res, 500, "The history file could not be received completely.");
+            }
+            importHistory(incoming, ctx_.dataDir);
+            log::info("Web: imported a history file - reloading");
+            if (ctx_.onConfigSaved) ctx_.onConfigSaved();
+            sendJson(res, json{{"imported", true}});
+        } catch (const std::invalid_argument& e) {
+            sendError(res, 400, e.what());
+        } catch (const std::exception& e) {
+            log::warn("Web: history import failed: {}", e.what());
+            sendError(res, 500, std::string("Import failed: ") + e.what());
+        }
+    });
+
+    // The automatic backups (app/backup.hpp).
+    const auto backupsJson = [this] {
+        const auto dir = backupDir(ctx_.dataDir);
+        json files = json::array();
+        for (const auto& b : listBackups(dir.path)) {
+            files.push_back({{"name", b.name}, {"kind", b.kind == BackupKind::Settings ? "settings" : "history"},
+                             {"at", epoch(b.at)}, {"bytes", b.bytes}});
+        }
+        return json{{"dir", dir.path.string()}, {"separate", dir.separate}, {"files", files}};
+    };
+    s.Get("/api/backups", [backupsJson](const httplib::Request&, httplib::Response& res) { sendJson(res, backupsJson()); });
+
+    s.Post("/api/backups", [this, backupsJson](const httplib::Request&, httplib::Response& res) {
+        try {
+            writeBackups(ctx_.dataDir, ctx_.configFile, backupDir(ctx_.dataDir).path, {true, true},
+                         floor<seconds>(system_clock::now()));
+            log::info("Web: backed up settings and history");
+            sendJson(res, backupsJson());
+        } catch (const std::exception& e) {
+            sendError(res, 500, std::string("Backup failed: ") + e.what());
+        }
+    });
+
+    s.Post("/api/backups/restore", [this](const httplib::Request& req, httplib::Response& res) {
+        const fs::path dir = backupDir(ctx_.dataDir).path;
+        // Only the names of backups that are there: nothing else on the disk can be asked for.
+        const auto pick = [&](const json& body, const char* key, BackupKind kind) -> std::optional<fs::path> {
+            const std::string name = body.value(key, "");
+            if (name.empty()) return std::nullopt;
+            const auto b = parseBackupName(name);
+            if (!b || b->kind != kind || !fs::exists(dir / name)) throw std::invalid_argument("No such backup: " + name);
+            return dir / name;
+        };
+        try {
+            const json body = parseBody(req);
+            if (!body.is_object()) throw std::invalid_argument("expected an object");
+            const auto settings = pick(body, "settings", BackupKind::Settings);
+            const auto history = pick(body, "history", BackupKind::History);
+            if (!settings && !history) throw std::invalid_argument("Choose a backup to restore.");
+            json bundle;
+            if (settings) {
+                bundle = json::parse(std::ifstream(*settings), nullptr, false);
+                if (bundle.is_discarded()) throw std::invalid_argument("The settings backup is damaged.");
+            }
+            ImportResult r;
+            if (settings) r = applyImport(bundle, ctx_.dataDir, ctx_.configFile);
+            if (history) {
+                // A copy: opening a database can leave files beside it.
+                const fs::path incoming = ctx_.dataDir / "history-restore.tmp.db";
+                fs::copy_file(*history, incoming, fs::copy_options::overwrite_existing);
+                importHistory(incoming, ctx_.dataDir);
+                r.history = true;
+            }
+            log::info("Web: restored{}{} - reloading", settings ? " " + settings->filename().string() : "",
+                      history ? " " + history->filename().string() : "");
+            if (ctx_.onConfigSaved) ctx_.onConfigSaved();
+            sendJson(res, json{{"restored", true}, {"settings", settings.has_value()}, {"history", r.history}});
+        } catch (const std::invalid_argument& e) {
+            sendError(res, 400, e.what());
+        } catch (const std::exception& e) {
+            log::warn("Web: restore failed: {}", e.what());
+            sendError(res, 500, std::string("Restore failed: ") + e.what());
         }
     });
 
@@ -1110,6 +1211,18 @@ void WebServer::routes() {
         s.set_file_extension_and_mimetype_mapping("webmanifest", "application/manifest+json");
     }
 
+    // Imports carry the history (~100 MB a year with four rooms, a third more inside an export); nothing
+    // else comes near httplib's usual 100 MB, which stays the limit there.
+    s.set_payload_max_length(std::size_t{4} * 1024 * 1024 * 1024);
+    s.set_pre_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+        constexpr std::uint64_t kUsual = 100 * 1024 * 1024;
+        if (req.get_header_value_u64("Content-Length") <= kUsual || req.path == "/api/import" || req.path == "/api/import/history") {
+            return httplib::Server::HandlerResponse::Unhandled;
+        }
+        res.set_header("Connection", "close");
+        sendError(res, 413, "The request is too large.");
+        return httplib::Server::HandlerResponse::Handled;
+    });
     // Never let browsers keep UI files: with heuristic caching (and even with no-cache plus
     // 304 revalidation) Chrome kept running an old settings.js against a newer page. The
     // files are small and travel over the LAN only, so always sending them is cheap.

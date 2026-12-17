@@ -77,6 +77,10 @@ struct WebContext {
 //   POST   /api/devi/pair                   {"code": "<from the DEVI app>"}: pair, list thermostats
 //   POST   /api/export?history=1            everything needed to move heatbrain, as one JSON file
 //   POST   /api/import                      that file: validate, back up, replace, reload
+//   POST   /api/import/history              a history database (weekly backup) as the body: replace, reload
+//   GET    /api/backups                     the automatic backups: folder and files, newest first
+//   POST   /api/backups                     back up settings and history now
+//   POST   /api/backups/restore             {"settings": "<file>", "history": "<file>"}, either may be left out
 //   GET    /api/plugs                       live status + fail-safe check of configured plugs
 //   POST   /api/plugs/<id>/provision        {"force": false}
 //   POST   /api/plugs/<id>/restore          refused while the plug is live

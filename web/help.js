@@ -221,11 +221,14 @@ const HELP = {
     ],
   },
   transfer: {
-    title: "Moving heatbrain (export and import)",
+    title: "Backups, and moving heatbrain (export and import)",
     body: [
+      "heatbrain backs itself up: the settings every night after 03:00 (30 kept) and the history every week (5 kept), with a notification if it fails. Keep them on another disk than the data: in Docker, map a folder there to /backup. A backup on the same NAS does not help if the whole NAS is gone, so let Hyper Backup (or the like) copy that folder elsewhere too. The files contain passwords.",
+      "To start over after a loss: start a new, empty heatbrain with the same /backup folder and choose the backups to restore here - or pick the files with Import. If Netatmo or VELUX then asks for a new login, that is because their logins change at every use and the one in the backup was replaced since: log in again under Sensors. If heatbrain got another address, press Set up again for each Shelly sensor.",
+      "Meanwhile the heaters look after themselves: each plug switches off, and about half an hour later starts limp mode (10 minutes on, 50 off unless set otherwise), and a thermostat keeps its last temperature.",
       "Export downloads one file with everything heatbrain needs: the settings including passwords and the Netatmo login, plug backups and fail-safe test results, the away period, manual overrides and - if you tick it - the history behind the graphs and costs. Import on the other heatbrain (Settings → System) and it carries on where this one stopped.",
       "Run only one heatbrain at a time: stop this one as soon as the other has imported. Netatmo replaces its login every time it is used, so two copies would log each other out - and two copies would both switch the plugs.",
-      "The file contains passwords: keep it private and delete it when the move is done.",
+      "The export contains passwords: keep it private and delete it when the move is done.",
     ],
   },
   heatingHours: {

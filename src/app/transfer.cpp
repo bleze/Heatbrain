@@ -125,22 +125,35 @@ ImportResult applyImport(const json& bundle, const fs::path& dataDir, const fs::
         // Copy the rows into the open database (works while heatbrain runs; WAL mode).
         const fs::path incoming = dataDir / "history-import.tmp.db";
         writeAtomically(incoming, historyBytes, true);
-        try {
-            History history(dataDir / "history.db");
-            history.replaceFrom(incoming);
-        } catch (...) {
-            fs::remove(incoming);
-            throw;
-        }
-        fs::remove(incoming);
+        importHistory(incoming, dataDir);
         r.history = true;
     }
+    const bool backup = bundle.value("backup", false);
     for (const auto& [rel, content] : files.items()) {
+        if (backup && rel.ends_with("-tokens.json") && fs::exists(dataDir / fs::path(rel))) continue;
         writeAtomically(dataDir / fs::path(rel), content.dump(2));
         ++r.files;
     }
     saveConfig(configFile, cfg);  // last: it backs up the old config and triggers nothing by itself
     return r;
+}
+
+void importHistory(const fs::path& dbFile, const fs::path& dataDir) {
+    struct Remove {
+        const fs::path& file;
+        ~Remove() {
+            std::error_code ec;
+            fs::remove(file, ec);
+        }
+    } remove{dbFile};
+    {
+        std::ifstream in(dbFile, std::ios::binary);
+        std::string magic(15, '\0');
+        in.read(magic.data(), static_cast<std::streamsize>(magic.size()));
+        if (!in || magic != "SQLite format 3") throw std::invalid_argument("This is not a heatbrain history file.");
+    }
+    History history(dataDir / "history.db");
+    history.replaceFrom(dbFile);
 }
 
 }  // namespace hb

@@ -14,7 +14,8 @@ namespace hb {
 //   "config": {...},                         // heatbrain.json, secrets included
 //   "files": {"netatmo-tokens.json": {...},  // small state files, by path below the data dir
 //             "plugs/bedroom/firmware.json": {...}, ...},
-//   "history": "<base64 SQLite database>"     // optional
+//   "history": "<base64 SQLite database>",    // optional
+//   "backup": true                            // only in the nightly backups (app/backup.hpp)
 // }
 inline constexpr const char* kExportFormat = "heatbrain-export";
 inline constexpr int kExportVersion = 1;
@@ -34,7 +35,13 @@ struct ImportResult {
 // Validates the bundle (format, config), then backs up and replaces the config, writes the
 // state files and replaces the history. Throws std::invalid_argument with a readable reason
 // when the bundle is not acceptable; nothing is changed in that case.
+// A nightly backup's Netatmo/VELUX logins may have been replaced since (they change at every use):
+// where this heatbrain has a login of its own, that one is kept.
 ImportResult applyImport(const nlohmann::json& bundle, const std::filesystem::path& dataDir,
                          const std::filesystem::path& configFile);
+
+// Replaces the history with a history database (a weekly backup), and removes `dbFile` - a temporary
+// copy - whatever happens. Throws std::invalid_argument when it is not one; nothing is changed then.
+void importHistory(const std::filesystem::path& dbFile, const std::filesystem::path& dataDir);
 
 }  // namespace hb

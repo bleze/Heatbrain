@@ -36,7 +36,8 @@ COPY --from=build /app /app
 
 # The web UI always listens on 8080 inside the container; the NAS-side port is chosen in the
 # compose file's port mapping (Settings shows this instead of a port field).
-ENV HEATBRAIN_DATA_DIR=/data TZ=Europe/Copenhagen HEATBRAIN_WEB_PORT=8080
+# Backups go to /backup when the compose file maps it, else to /data/backups.
+ENV HEATBRAIN_DATA_DIR=/data HEATBRAIN_BACKUP_DIR=/backup TZ=Europe/Copenhagen HEATBRAIN_WEB_PORT=8080
 VOLUME /data
 EXPOSE 8080
 WORKDIR /app

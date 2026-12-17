@@ -375,6 +375,11 @@ void History::replaceFrom(const std::filesystem::path& file) {
         a.step();
     }
     try {
+        {
+            // Another program's database, or a damaged one, must not empty this one.
+            Stmt ours(db_, "SELECT count(*) FROM src.sqlite_master WHERE type='table' AND name IN ('decisions', 'temperatures')");
+            if (!ours.step() || ours.i64(0) != 2) throw std::invalid_argument("This is not a heatbrain history file.");
+        }
         exec("BEGIN");
         try {
             for (const char* table : {"decisions", "temperatures", "prices", "meter", "sensor_days", "room_days"}) {

@@ -445,6 +445,41 @@ Control Panel → Task Scheduler → Create → Scheduled Task → User-defined 
 command `sh /volume1/docker/heatbrain/update.sh`), daily or run by hand. It pulls the newest
 image, restarts heatbrain only if it changed and removes the old image.
 
+## Backup and recovery
+
+heatbrain backs itself up, and notifies if that fails:
+
+| What | When | Kept | File |
+|---|---|---|---|
+| Settings, logins, plug backups and fail-safe tests, bookings, away, overrides | every night after 03:00 | 30 | `heatbrain-settings-<time>.json` |
+| History (graphs, costs, what the rooms were learned from) | every week | 5 | `heatbrain-history-<time>.db` |
+
+They go to `/backup` when the compose file maps it (`HEATBRAIN_BACKUP_DIR` outside Docker), else to
+`backups/` in the data folder. Map a folder on **another disk** than the data, e.g.
+`/volume3/docker/heatbrain-backup:/backup` (create it first). That covers a dead disk and a deleted
+folder or container, not a stolen or burnt NAS: have Hyper Backup copy the folder elsewhere for that.
+The files contain passwords.
+
+**While heatbrain is down** nothing needs doing at once: each plug is off within its auto-off time,
+and after ~30 min runs [limp mode](#fail-safe) (10 min on / 50 off; a plug with `limpOnMinutes` 0
+stays off). A plug following a night schedule finishes that first. A thermostat keeps its last setpoint.
+heatbrain cannot notify about its own absence.
+
+**Recovery**, on the same NAS or any machine with Docker:
+
+1. Be sure the old heatbrain is stopped and stays stopped (two would both switch the plugs, and log
+   each other out of Netatmo).
+2. Lost only the container or image: start the project again; the image comes from ghcr.io and the
+   data folder is still there. Done. (A bad new version: use an older `sha-…` tag as the image.)
+3. Lost the data: create an empty data folder, start the project with the same `/backup` folder, and
+   under Settings → System → *Automatic backups* choose the newest settings and history → *Restore*.
+   With the files elsewhere, use *Import* instead: first the `.json`, then the `.db`.
+4. Check Settings → Sensors. Netatmo and VELUX replace their login at every use, so the one in the
+   backup may be dead: if so, enter a new Netatmo refresh token, or log in to VELUX again.
+5. If heatbrain has another IP address than before: *Set up again* for each Shelly sensor (they send
+   to the address they were given), and new bookmarks on the phones.
+6. Check on the dashboard that the plugs are Live and no problems are shown.
+
 ## Development (Windows, Visual Studio 2026)
 
 Open the folder in Visual Studio, select the **Windows Debug (local dev)** preset, and build.

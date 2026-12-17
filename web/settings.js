@@ -2322,10 +2322,65 @@
   }
 
   // --- Export / import (moving heatbrain, e.g. to the NAS) ------------------------------
+  const megabytes = (n) => n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
+
+  // The automatic backups: where they are, the latest, back up now, restore.
+  function renderBackups(card) {
+    const box = el("div", { class: "backups" }, card);
+    const h = el("h3", {}, box); h.appendChild(icon("home")); h.appendChild(document.createTextNode("Automatic backups"));
+    const info = el("div", { class: "hint" }, box, "Looking…");
+    const when = (b) => new Intl.DateTimeFormat("en-GB", { timeZone: state.tz, dateStyle: "medium", timeStyle: "short" }).format(new Date(b.at * 1000));
+    const show = (d) => {
+      const of = (kind) => d.files.filter((b) => b.kind === kind);
+      const settings = of("settings"), history = of("history");
+      info.replaceChildren();
+      el("div", {}, info, `Settings every night (30 kept), history every week (5 kept), in ${d.dir}.`);
+      el("div", {}, info, `Latest: settings ${settings[0] ? when(settings[0]) : "none yet"} · history ${history[0] ? when(history[0]) : "none yet"}`);
+      if (!d.separate) {
+        el("div", { class: "backup-warn" }, info, "This is inside the data folder, so it is lost together with it. "
+          + (S.fixedWebPort ? "Map a folder on another disk to /backup in docker-compose.yml." : "Set HEATBRAIN_BACKUP_DIR to a folder on another disk."));
+      }
+      row.replaceChildren();
+      btn(row, "Back up now", "save", async (b) => {
+        b.disabled = true; b.lastChild.textContent = "Backing up…";
+        try {
+          const res = await fetch("/api/backups", { method: "POST" });
+          const r = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(r.error || `HTTP ${res.status}`);
+          toast("Backed up settings and history");
+          show(r);
+        } catch (e) { toast(e.message, true); b.disabled = false; b.lastChild.textContent = "Back up now"; }
+      });
+      if (!d.files.length) return;
+      const pick = (list, none) => {
+        const s = el("select", {}, row);
+        el("option", { value: "" }, s, none);
+        for (const b of list) el("option", { value: b.name }, s, `${when(b)} (${megabytes(b.bytes)})`);
+        return s;
+      };
+      const ps = pick(settings, "Settings: keep the current"), ph = pick(history, "History: keep the current");
+      confirmBtn(row, "Restore", "undo", "Replace what is here now with the chosen backups?", async () => {
+        try {
+          if (!ps.value && !ph.value) throw new Error("choose a backup first");
+          const res = await fetch("/api/backups/restore", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                            body: JSON.stringify({ settings: ps.value, history: ph.value }) });
+          const r = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(r.error || `HTTP ${res.status}`);
+          toast("Restored - heatbrain is reloading");
+          setTimeout(() => location.reload(), 2500);
+        } catch (e) { toast(`Not restored: ${e.message}`, true); }
+      }, "", null, "Restoring…");
+    };
+    const row = el("div", { class: "row" }, box);
+    fetch("/api/backups").then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+      .then(show).catch((e) => { info.textContent = `Could not read the backups: ${e.message}`; });
+  }
+
   function renderTransfer(body) {
     const card = el("section", { class: "card" }, body);
     sectionHead(card, "Move or back up heatbrain", "save", "green",
-      "One file with everything needed to run heatbrain elsewhere - for example when moving from this PC to the NAS.", "transfer");
+      "Backups are made by themselves every night. An export is one file with everything needed to run heatbrain elsewhere - for example when moving from this PC to the NAS.", "transfer");
+    renderBackups(card);
     const wrap = el("div", { class: "transfer" }, card);
 
     // Export
@@ -2353,14 +2408,18 @@
     // Import
     const im = el("div", {}, wrap);
     const ih = el("h3", {}, im); ih.appendChild(icon("undo")); ih.appendChild(document.createTextNode("Import"));
-    el("div", { class: "hint" }, im, "Replaces this heatbrain's settings and state with an export. The current settings are backed up first.");
+    el("div", { class: "hint" }, im, "Replaces this heatbrain's settings and state with an export or a settings backup (.json), or its history with a history backup (.db). The current settings are backed up first.");
     const imRow = el("div", { class: "row" }, im);
-    const file = el("input", { type: "file", accept: ".json,application/json", hidden: true }, imRow);
+    const file = el("input", { type: "file", accept: ".json,.db,application/json", hidden: true }, imRow);
     btn(imRow, S.importFile ? "Choose another file" : "Choose export file", "search", () => file.click(), "tone-btn-amber");
     file.addEventListener("change", async () => {
       const f = file.files[0];
       if (!f) return;
       try {
+        if ((await f.slice(0, 15).text()) === "SQLite format 3") {
+          S.importFile = { name: f.name, db: f };  // sent as it is: it can be hundreds of MB
+          return render();
+        }
         const text = await f.text();
         const j = JSON.parse(text);
         if (j.format !== "heatbrain-export") throw new Error("not a heatbrain export file");
@@ -2370,7 +2429,21 @@
       render();
     });
     const f = S.importFile;
-    if (f) {
+    if (f?.db) {
+      el("div", { class: "file-summary" }, im, `${f.name}: history · ${megabytes(f.db.size)}`);
+      const go = el("div", { class: "row" }, im);
+      confirmBtn(go, "Import", "check", "Replace this heatbrain's history (graphs, costs) with this file?", async () => {
+        try {
+          const res = await fetch("/api/import/history", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f.db });
+          const r = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(r.error || `HTTP ${res.status}`);
+          S.importFile = null;
+          toast("History imported - heatbrain is reloading");
+          setTimeout(() => location.reload(), 2500);
+        } catch (e) { toast(`Import failed: ${e.message}`, true); }
+      }, "primary", "import", "Importing…");
+      btn(go, "Cancel", null, () => { S.importFile = null; render(); }, "ghost");
+    } else if (f) {
       const when = f.exportedAt ? new Intl.DateTimeFormat("en-GB", { timeZone: state.tz, dateStyle: "medium", timeStyle: "short" }).format(new Date(f.exportedAt)) : "unknown time";
       el("div", { class: "file-summary" }, im,
         `${f.name}: exported ${when} · ${f.rooms} rooms · ${f.plugs} plugs · ${f.files} state files · ${f.history ? "with history" : "no history"}`);

@@ -106,6 +106,7 @@ add_library(heatbrain_io STATIC
   src/app/cost_report.cpp
   src/app/digest.cpp
   src/app/transfer.cpp
+  src/app/backup.cpp
   src/app/meter_sync.cpp
   src/app/power_mix_sync.cpp
   src/devices/dominion.cpp
@@ -169,6 +170,7 @@ if(HEATBRAIN_BUILD_TESTS)
     tests/test_version.cpp
     tests/test_digest.cpp
     tests/test_transfer.cpp
+    tests/test_backup.cpp
     tests/test_offline.cpp
     tests/test_eloverblik.cpp
     tests/test_dominion.cpp

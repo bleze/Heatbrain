@@ -11,6 +11,7 @@
 
 #include <fstream>
 #include "core/version.hpp"
+#include "app/backup.hpp"
 #include "app/cameras.hpp"
 #include "app/cli.hpp"
 #include "app/config.hpp"
@@ -609,6 +610,17 @@ void controlLoop(ControlEnv& env, hb::StatusBoard& board, std::unique_ptr<hb::Al
                 } catch (const std::exception& e) {
                     hb::log::warn("{}: {}", ch->name(), e.what());
                 }
+            }
+        }
+        // The nightly backup. Not before heatbrain is set up: an empty one after losing the data folder
+        // must not push the good backups out.
+        static hb::BackupSchedule backups;  // across settings reloads: when the last try failed
+        if (!env.controller->rooms().empty()) {
+            const auto dir = hb::backupDir(env.cfg.dataDir).path;
+            if (const auto why = backups.run(env.cfg.dataDir, env.cfg.configFile, dir, *env.tz, now); !why.empty()) {
+                result.problems.push_back({"backup:failed", hb::Severity::Warning,
+                                           std::format("The backup to {} failed: {}. Tried again every hour.", dir.string(), why),
+                                           minutes{0}, std::nullopt});
             }
         }
         alerts.update(now, result.problems, deliver, result.held);
