@@ -244,6 +244,7 @@ void DeviThermostat::onData(const std::uint8_t* data, unsigned length) {
     }
     state_.updated = floor<seconds>(system_clock::now());
     state_.error.clear();
+    failedConnects_ = 0;
 }
 
 bool DeviThermostat::ensureConnected() {
@@ -251,6 +252,18 @@ bool DeviThermostat::ensureConnected() {
     if (!fromHex(peerId_, peer, 32)) throw std::runtime_error("DEVI: invalid thermostat id");
     DeviKey peerKey{};
     std::memcpy(peerKey.data(), peer, 32);
+    bool resetGrid = false;
+    {
+        std::lock_guard lock(mutex_);
+        if (failedConnects_ >= 3) {
+            resetGrid = true;
+            failedConnects_ = 0;
+        }
+    }
+    if (resetGrid) {
+        log::warn("DEVI: thermostat {}... has not answered three connections in a row - reconnecting to the grid", peerId_.substr(0, 8));
+        DeviGrid::instance().reset();
+    }
     DeviGrid::instance().ensureConnected(key_);
     DeviGrid::instance().registerPeer(peerKey);
 
@@ -259,6 +272,7 @@ bool DeviThermostat::ensureConnected() {
     const auto now = floor<seconds>(system_clock::now());
     if (conn_ && connectingSince_ && now - *connectingSince_ < seconds{30}) return false;  // still connecting
     if (conn_) {
+        ++failedConnects_;  // the previous connection is being replaced: it timed out, failed or went quiet
         auto* old = static_cast<osdg_connection_t>(conn_);
         osdg_set_user_data(old, nullptr);  // its callbacks no longer reach us
         const auto st = osdg_get_connection_state(old);
@@ -285,6 +299,7 @@ bool DeviThermostat::ensureConnected() {
     conn_ = c;
     state_.connected = false;
     if (r != osdg_no_error) {
+        ++failedConnects_;
         connectingSince_.reset();
         state_.error = resultText(r);
         throw std::runtime_error("DEVI thermostat: " + resultText(r));

@@ -103,6 +103,9 @@ private:
     bool ensureConnected();
     void send(const std::vector<std::uint8_t>& bytes);
     std::optional<Instant> connectingSince_;
+    // Connection attempts in a row that brought no data. After a few the grid connection itself is
+    // suspect (it can go silent without OpenSDG noticing) and is replaced as well.
+    int failedConnects_ = 0;
 
     std::string peerId_;
     DeviKey key_;

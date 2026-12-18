@@ -63,6 +63,7 @@ struct _osdg_connection
   unsigned int               pingInterval;      /* In milliseconds */
   unsigned int               pingDelay;         /* Last PING roundtrip time */
   unsigned long long         lastPing;          /* When the last PING has been sent */
+  unsigned long long         lastPong;          /* When the last PONG came (heatbrain: dead-grid detection) */
 };
 
 int connection_allocate_buffers(struct _osdg_connection *conn);
@@ -87,6 +88,7 @@ static inline int connection_init(struct _osdg_connection *conn)
     /* This causes mainloop_ping() to ignore the connection until
        the very first PING has been sent manually */
     conn->lastPing          = -1LL;
+    conn->lastPong          = -1LL;
 
     return 0;
 }

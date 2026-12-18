@@ -91,6 +91,17 @@ timestamp_t mainloop_ping(struct _osdg_connection **connList, unsigned int connC
         if (conn->mode != mode_grid || conn->state != osdg_connected)
             continue;
 
+        /* heatbrain: a grid that has stopped answering PINGs is dead even if its socket is not
+           (the original library never checks). Give it three intervals, then fail it so the
+           application connects afresh. */
+        if (conn->lastPong != -1LL && timestamp() - conn->lastPong >= 3ULL * conn->pingInterval + 10 * MILLISECONDS_PER_SECOND)
+        {
+            LOG(ERRORS, "Grid[%p] no PONG for %llu ms, closing", conn, timestamp() - conn->lastPong);
+            conn->errorKind = osdg_connection_closed;
+            connection_terminate(conn, osdg_error);
+            return TS_NOW;
+        }
+
         if (timestamp() - conn->lastPing >= conn->pingInterval)
         {
             osdg_result_t r = connection_ping(conn);
