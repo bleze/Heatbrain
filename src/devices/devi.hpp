@@ -107,6 +107,7 @@ private:
     // Connection attempts in a row that brought no data. After a few the grid connection itself is
     // suspect (it can go silent without OpenSDG noticing) and is replaced as well.
     int failedConnects_ = 0;
+    bool gridAnswered_ = false;  // the last failure was the grid's answer (refused...), so the grid itself works
     std::string lastLoggedFailure_;  // logged once per change, not every round
 
     std::string peerId_;

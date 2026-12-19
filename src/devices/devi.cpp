@@ -217,6 +217,7 @@ void DeviThermostat::onState(int s, int result) {
     if (s == osdg_closed || s == osdg_error) {
         connectingSince_.reset();
         state_.error = s == osdg_error ? (result ? resultText(static_cast<osdg_result_t>(result)) : "connection lost") : "closed";
+        gridAnswered_ = result == osdg_connection_refused || result == osdg_peer_timeout || result == osdg_server_error;
         if (s == osdg_error && state_.error != lastLoggedFailure_) {
             log::warn("DEVI: connection to thermostat {}... failed: {}", peerId_.substr(0, 8), state_.error);
             lastLoggedFailure_ = state_.error;
@@ -279,7 +280,10 @@ bool DeviThermostat::ensureConnected() {
     const auto now = floor<seconds>(system_clock::now());
     if (conn_ && connectingSince_ && now - *connectingSince_ < seconds{30}) return false;  // still connecting
     if (conn_) {
-        ++failedConnects_;  // the previous connection is being replaced: it timed out, failed or went quiet
+        // The previous connection is being replaced: it timed out, failed or went quiet. A failure the
+        // grid answered (refused, thermostat offline) says the grid works: no reason to replace it.
+        if (!gridAnswered_) ++failedConnects_;
+        gridAnswered_ = false;
         auto* old = static_cast<osdg_connection_t>(conn_);
         osdg_set_user_data(old, nullptr);  // its callbacks no longer reach us
         const auto st = osdg_get_connection_state(old);

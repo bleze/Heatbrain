@@ -252,7 +252,9 @@ int peer_handle_remote_call_reply(struct _osdg_connection *peer, PeerReply *repl
 
     if (reply->result || (!reply->peer))
     {
-        LOG(CONNECTION, "Peer[%u] connection refused; code %d", reply->id, reply->result);
+        /* heatbrain: ERRORS, so the reason reaches the log */
+        LOG(ERRORS, "Peer[%u] connection refused by the grid; code %d%s", reply->id, reply->result,
+            reply->peer ? "" : ", no peer");
         peer->errorKind = osdg_connection_refused;
         connection_terminate(peer, osdg_error);
         return 0;

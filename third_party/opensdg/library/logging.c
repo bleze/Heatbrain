@@ -14,6 +14,7 @@ void _log(unsigned int mask, const char *format, ...)
     va_start(ap, format);
     vprintf(format, ap);
     putchar('\n');
+    fflush(stdout); /* heatbrain: stdout is a pipe in a container, so fully buffered */
     va_end(ap);
 }
 
@@ -35,6 +36,7 @@ void _dump(unsigned int mask, const unsigned char *data, size_t length, const ch
     }
 
     putchar('\n');
+    fflush(stdout);
 }
 
 void osdg_set_log_mask(unsigned int mask)
