@@ -94,7 +94,8 @@ public:
 
     // Called from OpenSDG's thread.
     void onData(const std::uint8_t* data, unsigned length);
-    void onState(int osdgState);
+    // osdgResult: why it failed (osdg_result_t), for osdg_error.
+    void onState(int osdgState, int osdgResult = 0);
 
 private:
     std::optional<Instant> askedAt_;  // the previous refresh
@@ -106,6 +107,7 @@ private:
     // Connection attempts in a row that brought no data. After a few the grid connection itself is
     // suspect (it can go silent without OpenSDG noticing) and is replaced as well.
     int failedConnects_ = 0;
+    std::string lastLoggedFailure_;  // logged once per change, not every round
 
     std::string peerId_;
     DeviKey key_;

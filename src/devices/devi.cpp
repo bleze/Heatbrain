@@ -59,7 +59,9 @@ std::string resultText(osdg_result_t r) {
 
 // OpenSDG callbacks carry the connection; user data points back to our object.
 void thermostatState(osdg_connection_t c, enum osdg_connection_state s) {
-    if (auto* t = static_cast<DeviThermostat*>(osdg_get_user_data(c))) t->onState(static_cast<int>(s));
+    if (auto* t = static_cast<DeviThermostat*>(osdg_get_user_data(c))) {
+        t->onState(static_cast<int>(s), s == osdg_error ? static_cast<int>(osdg_get_last_result(c)) : 0);
+    }
 }
 osdg_result_t thermostatData(osdg_connection_t c, const void* data, unsigned len) {
     if (auto* t = static_cast<DeviThermostat*>(osdg_get_user_data(c))) t->onData(static_cast<const std::uint8_t*>(data), len);
@@ -202,18 +204,23 @@ DeviThermostat::~DeviThermostat() {
     }
 }
 
-void DeviThermostat::onState(int s) {
+void DeviThermostat::onState(int s, int result) {
     std::lock_guard lock(mutex_);
     state_.connected = s == osdg_connected;
     if (s == osdg_connected) {
         connectingSince_.reset();
         state_.error.clear();
         partial_.clear();
+        lastLoggedFailure_.clear();
         log::info("DEVI: connected to thermostat {}...", peerId_.substr(0, 8));
     }
     if (s == osdg_closed || s == osdg_error) {
         connectingSince_.reset();
-        state_.error = s == osdg_error ? "connection lost" : "closed";
+        state_.error = s == osdg_error ? (result ? resultText(static_cast<osdg_result_t>(result)) : "connection lost") : "closed";
+        if (s == osdg_error && state_.error != lastLoggedFailure_) {
+            log::warn("DEVI: connection to thermostat {}... failed: {}", peerId_.substr(0, 8), state_.error);
+            lastLoggedFailure_ = state_.error;
+        }
     }
 }
 
